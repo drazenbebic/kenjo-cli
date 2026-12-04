@@ -55,6 +55,10 @@ pub fn weekday_short(d: Date) -> &'static str {
 
 pub fn parse_range(args: &[String]) -> Result<(Date, Date), String> {
     let (from, to) = match args {
+        [one] if one.len() == 4 => {
+            let y = digits(one, '-', &[4]).ok_or_else(|| format!("invalid year {one:?}, expected YYYY"))?[0] as i32;
+            (Date { y, m: 1, d: 1 }, Date { y, m: 12, d: 31 })
+        }
         [one] if one.len() == 7 => {
             let p = digits(one, '-', &[4, 2]).ok_or_else(|| format!("invalid month {one:?}, expected YYYY-MM"))?;
             let (y, m) = (p[0] as i32, p[1]);
@@ -148,6 +152,12 @@ mod tests {
             parse_range(&s(&["2026-11-01", "2026-11-15"])).unwrap(),
             (d("2026-11-01"), d("2026-11-15"))
         );
+    }
+
+    #[test]
+    fn range_from_a_year() {
+        assert_eq!(parse_range(&s(&["2026"])).unwrap(), (d("2026-01-01"), d("2026-12-31")));
+        assert!(parse_range(&s(&["20x6"])).is_err());
     }
 
     #[test]

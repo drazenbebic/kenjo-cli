@@ -4,6 +4,7 @@ use ureq::{Body, RequestBuilder, http::Response};
 
 use crate::shift::{Category, Shift};
 use crate::time::Date;
+use crate::timeoff::{Policy, Preview, Request};
 
 const BASE: &str = "https://api.kenjo.io";
 // Kenjo's API rejects requests without the web app's Origin (see openapi.yaml).
@@ -118,22 +119,27 @@ impl Client {
             .header("Accept", "application/json")
     }
 
-    fn read(res: Result<Response<Body>, ureq::Error>, expect: u16) -> Result<String, String> {
+    // Any 2xx is success: a write that worked must never look failed and invite a retry.
+    fn read(res: Result<Response<Body>, ureq::Error>) -> Result<String, String> {
         let mut res = res.map_err(|e| format!("could not reach Kenjo: {e}"))?;
         let status = res.status().as_u16();
         let text = res.body_mut().read_to_string().map_err(|e| format!("could not read Kenjo's answer: {e}"))?;
-        if status != expect {
+        if !(200..300).contains(&status) {
             return Err(api_error(status, &text));
         }
         Ok(text)
     }
 
     fn get(&self, path: &str) -> Result<String, String> {
-        Self::read(self.headers(self.agent.get(format!("{BASE}{path}"))).call(), 200)
+        Self::read(self.headers(self.agent.get(format!("{BASE}{path}"))).call())
     }
 
-    fn post(&self, path: &str, body: &Value, expect: u16) -> Result<String, String> {
-        Self::read(self.headers(self.agent.post(format!("{BASE}{path}"))).send_json(body), expect)
+    fn post(&self, path: &str, body: &Value) -> Result<String, String> {
+        Self::read(self.headers(self.agent.post(format!("{BASE}{path}"))).send_json(body))
+    }
+
+    fn put(&self, path: &str, body: &Value) -> Result<String, String> {
+        Self::read(self.headers(self.agent.put(format!("{BASE}{path}"))).send_json(body))
     }
 
     /// Returns the signed-in user's (id, email).
@@ -151,11 +157,11 @@ impl Client {
             "date": {"$gte": format!("{from}T00:00:00.000Z"), "$lte": format!("{to}T23:59:59.999Z")},
             "_deleted": false,
         });
-        parse(&self.post("/user-attendance-db/find", &q, 200)?)
+        parse(&self.post("/user-attendance-db/find", &q)?)
     }
 
     pub fn shift(&self, id: &str) -> Result<Shift, String> {
-        let found: Vec<Shift> = parse(&self.post("/user-attendance-db/find", &json!({"_id": id}), 200)?)?;
+        let found: Vec<Shift> = parse(&self.post("/user-attendance-db/find", &json!({"_id": id}))?)?;
         found.into_iter().next().ok_or_else(|| format!("shift {id} not found after saving"))
     }
 
@@ -164,12 +170,37 @@ impl Client {
     }
 
     pub fn create(&self, body: &Value) -> Result<Shift, String> {
-        parse(&self.post("/user-attendance-db", body, 201)?)
+        parse(&self.post("/user-attendance-db", body)?)
     }
 
     pub fn update(&self, id: &str, body: &Value) -> Result<(), String> {
-        let req = self.headers(self.agent.put(format!("{BASE}/user-attendance-db/{id}")));
-        Self::read(req.send_json(body), 200).map(|_| ())
+        self.put(&format!("/user-attendance-db/{id}"), body).map(|_| ())
+    }
+
+    pub fn policies(&self, user: &str) -> Result<Vec<Policy>, String> {
+        parse(&self.get(&format!("/controller/time-off-user-policy/policies-assigned/{user}"))?)
+    }
+
+    pub fn requests(&self, user: &str) -> Result<Vec<Request>, String> {
+        parse(&self.post("/time-off-request-db/find", &json!({"_userId": user}))?)
+    }
+
+    /// Kenjo's calculation for a request body, without sending the request.
+    pub fn preview_request(&self, body: &Value) -> Result<Preview, String> {
+        let mut q = body.clone();
+        if let Some(o) = q.as_object_mut() {
+            o.remove("description");
+        }
+        parse(&self.post("/controller/time-off-user-request/pre-request", &q)?)
+    }
+
+    /// Ok(None): Kenjo accepted the request but its answer couldn't be read.
+    pub fn create_request(&self, body: &Value) -> Result<Option<Request>, String> {
+        Ok(crate::timeoff::parse_created(&self.post("/time-off-request-db", body)?))
+    }
+
+    pub fn cancel_request(&self, id: &str, note: &str) -> Result<(), String> {
+        self.put(&format!("/time-off-request-db/{id}/cancel"), &json!({"description": note})).map(|_| ())
     }
 }
 

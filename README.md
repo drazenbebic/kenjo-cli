@@ -1,6 +1,7 @@
 # kenjo
 
-Read and set your own Kenjo attendance shifts from the terminal.
+Read and set your own Kenjo attendance shifts, and request time off, from the
+terminal.
 
 It talks to Kenjo's **internal** web API (the one app.kenjo.io uses), not the
 official public API, so Kenjo can break it without notice. For personal use
@@ -65,3 +66,23 @@ with the same values sends nothing. Options you leave out stay as they are
 
 Every change shows up in the shift's history in Kenjo as coming from the API.
 Deleting shifts isn't supported; use the web app.
+
+## Time off
+
+```bash
+kenjo requests 2026                                    # your requests in a year, month, day or range
+kenjo request 2027-02-15 --type urlaub --dry-run       # preview only
+kenjo request 2027-02-15 --type urlaub                 # one day
+kenjo request 2027-02-15 2027-02-19 --type urlaub --note "Ski trip"
+kenjo request 2027-02-15 --type urlaub --half morning  # or afternoon
+kenjo cancel 2027-02-15 --note "plans changed"         # the request starting that day
+```
+
+`--type` is the time-off type as your company named it in Kenjo, ignoring
+case; a wrong name lists yours. Only day-based types work, not hourly ones.
+
+`request` first shows Kenjo's preview (days used, balance left) and refuses
+weekends, public holidays and overlaps with an existing request. It then asks
+`Submit? [y/N]`: **a submitted request notifies your approver.** `cancel` asks
+the same way and then shows the status Kenjo reports. Outside a terminal, both
+need `--yes`.

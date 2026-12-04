@@ -5,7 +5,8 @@ info:
   description: |
     The internal API that the Kenjo web app (app.kenjo.io) calls, limited to what
     a personal attendance CLI needs: who am I, read/create/update/delete my
-    shifts, attendance categories, and expected hours with time off and holidays.
+    shifts, attendance categories, expected hours with time off and holidays,
+    and day-based time-off requests (list, preview, create, cancel).
 
     This is NOT Kenjo's official public API (that one needs an API key an admin
     issues for the whole company). It was worked out on 2026-12-04 from the web
@@ -206,6 +207,106 @@ paths:
         "204":
           description: Deleted, empty body. Soft delete; the audit trail records it as an `Update` of `_deleted`.
 
+  /controller/time-off-user-policy/policies-assigned/{userId}:
+    get:
+      operationId: listTimeOffPolicies
+      summary: The user's time-off types (vacation, sick leave, ...), company-defined
+      x-source: observed
+      parameters:
+        - { name: userId, in: path, required: true, schema: { $ref: "#/components/schemas/ObjectId" } }
+      responses:
+        "200":
+          description: Policies
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/TimeOffPolicy" }
+
+  /controller/time-off-user-request/pre-request:
+    post:
+      operationId: previewTimeOffRequest
+      summary: Kenjo's calculation for a request without creating it (days used, balance, conflicts)
+      x-source: observed
+      description: The web app calls this while the user picks dates. No side effects.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TimeOffRequestCreate" }
+      responses:
+        "200":
+          description: Preview
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TimeOffPreview" }
+
+  /time-off-request-db/find:
+    post:
+      operationId: findTimeOffRequests
+      summary: Time-off requests matching a filter
+      x-source: observed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                _userId: { $ref: "#/components/schemas/ObjectId" }
+                _policyId: { $ref: "#/components/schemas/ObjectId" }
+                _id: { $ref: "#/components/schemas/ObjectId" }
+      responses:
+        "200":
+          description: All matching requests, every status
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/TimeOffRequest" }
+
+  /time-off-request-db:
+    post:
+      operationId: createTimeOffRequest
+      summary: Request time off; goes to the approver if the policy requires approval
+      x-source: client-code
+      description: Body as built by the web app's request dialog. Kenjo stores `to` as the end of that day.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TimeOffRequestCreate" }
+            example:
+              _userId: 64b7f0c2a1e4d9b3c8f10001
+              _policyId: 64b7f0c2a1e4d9b3c8f10003
+              from: "2027-02-15T00:00:00.000Z"
+              to: "2027-02-15T00:00:00.000Z"
+              partOfDayFrom: StartOfDay
+              partOfDayTo: HalfOfDay
+              description: ""
+      responses:
+        "201":
+          description: The created request (assumed to match TimeOffRequest)
+
+  /time-off-request-db/{id}/cancel:
+    put:
+      operationId: cancelTimeOffRequest
+      summary: Cancel a request
+      x-source: client-code
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/ObjectId" } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                description: { type: string, description: Optional reason }
+      responses:
+        "200":
+          description: Cancelled (response body not checked; read the request back)
+
   /attendance-category-db/all:
     get:
       operationId: listCategories
@@ -392,6 +493,69 @@ components:
         name: { type: string, example: Office }
         color: { type: string }
         isActive: { type: boolean }
+
+    TimeOffPolicy:
+      type: object
+      properties:
+        id: { $ref: "#/components/schemas/ObjectId" }
+        name: { type: string, example: Vacation }
+        type: { type: string, enum: [Day, Hour] }
+        timeOffTypeId: { $ref: "#/components/schemas/ObjectId" }
+
+    PartOfDay:
+      type: string
+      enum: [StartOfDay, HalfOfDay, EndOfDay]
+      description: |
+        Full day: StartOfDay to EndOfDay. Single-day morning: StartOfDay to
+        HalfOfDay; afternoon: HalfOfDay to EndOfDay. On a range, HalfOfDay at
+        the start means from the afternoon, at the end until noon.
+
+    TimeOffRequestCreate:
+      type: object
+      required: [_userId, _policyId, from, to, partOfDayFrom, partOfDayTo]
+      properties:
+        _userId: { $ref: "#/components/schemas/ObjectId" }
+        _policyId: { $ref: "#/components/schemas/ObjectId" }
+        from: { type: string, format: date-time, description: First day at UTC midnight }
+        to: { type: string, format: date-time, description: Last day at UTC midnight }
+        partOfDayFrom: { $ref: "#/components/schemas/PartOfDay" }
+        partOfDayTo: { $ref: "#/components/schemas/PartOfDay" }
+        description: { type: string, description: Note for the approver (create only) }
+
+    TimeOffRequest:
+      type: object
+      description: Subset; the response has more fields.
+      properties:
+        _id: { $ref: "#/components/schemas/ObjectId" }
+        _userId: { $ref: "#/components/schemas/ObjectId" }
+        _policyId: { $ref: "#/components/schemas/ObjectId" }
+        _policyName: { type: string }
+        _policyType: { type: string, enum: [Day, Hour] }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time, description: "End of the last day (T23:59:59.999Z)" }
+        partOfDayFrom: { $ref: "#/components/schemas/PartOfDay" }
+        partOfDayTo: { $ref: "#/components/schemas/PartOfDay" }
+        status:
+          type: string
+          description: The first six are live; the last four are finished.
+          enum: [Pending, InApproval, Submitted, Approved, Accepted, Processed, Cancelled, CancelledAfterProcessed, Declined, Expired]
+        workingTime: { type: number, description: Days (or hours for Hour policies) deducted }
+        duration: { type: number, description: Calendar days }
+        description: { type: string }
+
+    TimeOffPreview:
+      type: object
+      properties:
+        conflict: { type: boolean }
+        conflictType:
+          type: string
+          description: e.g. RequestConflictNonWorkingTime (weekend or public holiday), RequestConflictOverlapRequest
+        workingTime: { type: [number, "null"], description: Days the request uses; null on a conflict }
+        workingTimeCurrentCycle: { type: number }
+        newAvailable: { type: number, description: Balance left in the current cycle afterwards }
+        nextCycleWorkingTime: { type: number }
+        nextCycleAvailable: { type: number, description: Balance left in the next cycle afterwards }
+        splitRequests: { type: array, items: { type: object } }
 
     TimeOff:
       type: object
