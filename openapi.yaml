@@ -1,0 +1,444 @@
+openapi: 3.1.0
+info:
+  title: Kenjo web app API (unofficial)
+  version: "2026-12-04"
+  description: |
+    The internal API that the Kenjo web app (app.kenjo.io) calls, limited to what
+    a personal attendance CLI needs: who am I, read/create/update/delete my
+    shifts, attendance categories, and expected hours with time off and holidays.
+
+    This is NOT Kenjo's official public API (that one needs an API key an admin
+    issues for the whole company). It was worked out on 2026-12-04 from the web
+    client's live traffic and its JavaScript bundle. Kenjo can change it at any
+    time without notice.
+
+    Every operation has an `x-source`:
+      - `observed`: called live and the response inspected.
+      - `client-code`: taken from the web client's JavaScript only, never sent.
+
+    ## Auth
+    `Authorization: Bearer <JWT>`, the same token the web app uses.
+    - Lifetime 48 h (`exp - iat`). Claims: iss, sub, aud, iat, nbf, exp, accessType, s_orgId.
+    - The web app mints it with `GET /auth/cookie` using an HttpOnly session
+      cookie on api.kenjo.io. That call only works from a page on
+      https://app.kenjo.io. Opening the URL directly returns
+      400 "Not allowed by CORS from undefined".
+    - A missing or malformed token returns 401 with a JSON string body, e.g.
+      "PROGRAMMING ERROR: The received JWT token has not a valid format."
+      Other errors seem to follow the same pattern (a bare JSON string).
+    - To get a token, sign in to app.kenjo.io, open the browser console there and
+      run these two lines one after the other. `copy()` must be its own line:
+      inside a promise callback it is undefined on Kenjo's page (zone.js).
+      `r = await (await fetch('https://api.kenjo.io/auth/cookie',{credentials:'include'})).json(); r.access_token ? 'token ready' : r`
+      `copy(r.access_token)`
+
+    ## Conventions
+    - Times of day are integers: minutes after local midnight (485 = 08:05).
+    - `date` is the calendar day as UTC midnight, e.g. `2026-11-03T00:00:00.000Z`.
+    - One entry per shift. A day can have several (e.g. 08:30-17:00 and 19:30-19:45).
+    - An open shift (clocked in, not out) has no `endTime`.
+    - `find` endpoints take a MongoDB-style filter (`$gte`, `$lte`, ...).
+    - `PUT /{collection}/{id}`: the web client strips every key that starts
+      with `_` or `s_` before sending.
+    - Every write carries an `interface` value and lands in the entry's
+      `_changesTracking` audit trail, which admins and HR can see. A CLI sends
+      `api`: Kenjo accepts it from a web-session token and records it as is.
+    - The server updates the monthly summary (`trackedTime` etc.) on each
+      write by itself; no extra call is needed.
+    - The server adds no break on its own. The web app only shows a reminder
+      when the policy has `breakReminder.autoDeductBreaks: false`, so a CLI
+      must send breaks explicitly.
+    - Deletes are soft: the entry stays with `_deleted: true` and `find` by
+      `_id` still returns it. Filter on `_deleted: false` to list live shifts.
+
+    ## Origin check
+    Every endpoint, not just `/auth/cookie`, rejects requests without an
+    allowed `Origin` header, before checking auth:
+    `POST /user-attendance-db/find` with no Origin and no token returns
+    400 "Not allowed by CORS from undefined". So the API is meant for the web
+    app only: a non-browser client works only by sending
+    `Origin: https://app.kenjo.io`, i.e. by presenting itself as the web app.
+    With that header the same call gets past the check to the auth error
+    (401 "The authorization header is required").
+
+    ## Session cookie (checked 2026-12-04)
+    - `GET /auth/persist-token` (Bearer token, empty `{}` body) sets
+      `sessionId` on api.kenjo.io: HttpOnly, Secure, SameSite=Strict,
+      Path=/auth/cookie, no Expires (a browser-session cookie).
+    - `GET /auth/cookie` with that cookie returns the SAME token, not a new
+      one: same `iat` and `exp`. The cookie only carries the token, so it
+      dies with it. There is no refresh: a token lasts 48 h from the browser
+      sign-in, however recently it was copied.
+    - Other auth endpoints in the web client: `POST /auth/token`
+      (`grant_type: password`, email and password, may require 2FA via
+      `/auth/complete-2fa-sign-in`) and `POST /auth/revoke` (sign out).
+servers:
+  - url: https://api.kenjo.io
+security:
+  - bearer: []
+
+paths:
+  /auth/cookie:
+    get:
+      operationId: getToken
+      summary: Mint a 48 h access token from the browser session cookie
+      x-source: observed
+      description: Browser only. Needs the HttpOnly session cookie and an allowed Origin (https://app.kenjo.io).
+      security: []
+      responses:
+        "200":
+          description: Token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "400":
+          description: Missing or disallowed Origin
+          content:
+            text/plain:
+              example: Not allowed by CORS from undefined
+
+  /user-account-db/user-accounts/me:
+    get:
+      operationId: getMe
+      summary: The signed-in user's account
+      x-source: observed
+      description: "`_id` is the user id the attendance endpoints take."
+      responses:
+        "200":
+          description: Account
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserAccount" }
+
+  /user-attendance-db/find:
+    post:
+      operationId: findAttendance
+      summary: Shifts matching a filter
+      x-source: observed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AttendanceQuery" }
+            example:
+              _userId: 64b7f0c2a1e4d9b3c8f10001
+              date:
+                $gte: "2026-11-01T00:00:00.000Z"
+                $lte: "2026-11-30T23:59:59.999Z"
+              _deleted: false
+      responses:
+        "200":
+          description: Matching shifts, in no guaranteed order
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AttendanceEntry" }
+
+  /user-attendance-db:
+    post:
+      operationId: createAttendance
+      summary: Create a shift
+      x-source: observed
+      description: |
+        Send the entry plus `_userId` and `date` (UTC midnight of the day).
+        Send `breakTime` as the sum of `breaks`; the server does not compute it.
+        The audit trail gets one `Create` plus one `Update` per field.
+        Per the web client, it fails with "There's an open shift" when an
+        open shift blocks it (not tested).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AttendanceCreate" }
+            example:
+              _userId: 64b7f0c2a1e4d9b3c8f10001
+              date: "2026-11-03T00:00:00.000Z"
+              startTime: 480
+              endTime: 960
+              breaks: [{ start: 720, end: 750 }]
+              breakTime: 30
+              attendanceCategoryId: 64b7f0c2a1e4d9b3c8f10002
+              interface: api
+      responses:
+        "201":
+          description: The created entry, including `_id`. It also carries `_creationIP` (the caller's IP).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AttendanceEntry" }
+
+  /user-attendance-db/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/ObjectId" } }
+    put:
+      operationId: updateAttendance
+      summary: Change fields of a shift
+      x-source: observed
+      description: |
+        Partial update. Send only the fields that change, plus `interface`.
+        Each changed field adds one `Update` record to `_changesTracking`.
+        The web client always resends `endTime` (even unchanged) when it edits a comment.
+        Fails with "This entry can not be updated since it has been deleted" on a deleted entry.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AttendanceUpdate" }
+            example:
+              endTime: 1010
+              interface: api
+      responses:
+        "200":
+          description: Updated. Body is an empty object; read the entry back to see it.
+          content:
+            application/json:
+              example: {}
+
+  /user-attendance-db/{id}/{interface}:
+    delete:
+      operationId: deleteAttendance
+      summary: Delete a shift
+      x-source: observed
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/ObjectId" } }
+        - { name: interface, in: path, required: true, schema: { $ref: "#/components/schemas/Interface" } }
+      responses:
+        "204":
+          description: Deleted, empty body. Soft delete; the audit trail records it as an `Update` of `_deleted`.
+
+  /attendance-category-db/all:
+    get:
+      operationId: listCategories
+      summary: Attendance categories (e.g. Office, Home-Office), company-defined
+      x-source: observed
+      responses:
+        "200":
+          description: Categories
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AttendanceCategory" }
+
+  /controller/user-attendance/attendance-summary/expected-time/{userId}/{from}/{to}/{flag}:
+    get:
+      operationId: getExpectedTime
+      summary: Required and scheduled minutes per day, with time off and public holidays
+      x-source: observed
+      parameters:
+        - { name: userId, in: path, required: true, schema: { $ref: "#/components/schemas/ObjectId" } }
+        - { name: from, in: path, required: true, schema: { type: string, format: date }, example: "2026-12-01" }
+        - { name: to, in: path, required: true, schema: { type: string, format: date }, example: "2026-12-31" }
+        - name: flag
+          in: path
+          required: true
+          description: Meaning unknown; the web app always sends `true`.
+          schema: { type: boolean, const: true }
+      responses:
+        "200":
+          description: Expected time
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExpectedTime" }
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 48 h token from GET /auth/cookie (see info.description).
+
+  schemas:
+    ObjectId:
+      type: string
+      pattern: "^[0-9a-f]{24}$"
+      example: 64b7f0c2a1e4d9b3c8f10001
+
+    Minutes:
+      type: integer
+      minimum: 0
+      maximum: 1439
+      description: Minutes after local midnight.
+
+    Interface:
+      type: string
+      description: Where a write came from. Stored in `_changesTracking[]._interface`.
+      enum:
+        - attendance-tab
+        - attendance-tab-mobile
+        - attendance-summary
+        - attendance-widget
+        - punch-clock-web
+        - punch-clock-mobile
+        - punch-clock-mobile-qr
+        - kiosk-pin-code
+        - kiosk-company-card
+        - api
+        - import
+        - auto-clock-out
+        - datafox
+
+    TokenResponse:
+      type: object
+      required: [access_token, token_type]
+      properties:
+        access_token: { type: string, description: JWT, valid 48 h }
+        token_type: { type: string, const: Bearer }
+
+    UserAccount:
+      type: object
+      description: Subset; the response has more fields.
+      properties:
+        _id: { $ref: "#/components/schemas/ObjectId" }
+        email: { type: string, format: email }
+        language: { type: string }
+        locale: { type: string }
+        attendancePolicy: { $ref: "#/components/schemas/ObjectId" }
+        isActive: { type: boolean }
+
+    AttendanceQuery:
+      type: object
+      properties:
+        _userId: { $ref: "#/components/schemas/ObjectId" }
+        _id: { $ref: "#/components/schemas/ObjectId" }
+        date:
+          type: object
+          properties:
+            $gte: { type: string, format: date-time }
+            $lte: { type: string, format: date-time }
+        _deleted: { type: boolean }
+
+    Break:
+      type: object
+      required: [start]
+      properties:
+        start: { $ref: "#/components/schemas/Minutes" }
+        end: { $ref: "#/components/schemas/Minutes" }
+        autoDeducted: { type: boolean }
+        suggestedBreak: { type: integer }
+        triggeredAfter: { type: integer }
+        _id: { $ref: "#/components/schemas/ObjectId" }
+
+    ChangeRecord:
+      type: object
+      description: One audit trail item. Values are strings; breaks read "720-765".
+      properties:
+        operationType: { type: string, enum: [Create, Update] }
+        fieldChanged: { type: string }
+        oldValue: { type: string }
+        newValue: { type: string }
+        _interface: { $ref: "#/components/schemas/Interface" }
+        _createdAt: { type: string, format: date-time }
+        _createdById: { $ref: "#/components/schemas/ObjectId" }
+
+    AttendanceEntry:
+      type: object
+      required: [_id, date, _userId]
+      properties:
+        _id: { $ref: "#/components/schemas/ObjectId" }
+        date: { type: string, format: date-time, description: Calendar day at UTC midnight }
+        startTime: { $ref: "#/components/schemas/Minutes" }
+        endTime: { $ref: "#/components/schemas/Minutes", description: Absent while the shift is open }
+        breakTime: { type: integer, description: Total unpaid break minutes }
+        paidBreakTime: { type: integer }
+        breaks: { type: array, items: { $ref: "#/components/schemas/Break" } }
+        attendanceCategoryId: { $ref: "#/components/schemas/ObjectId" }
+        attendanceSubCategoryId: { $ref: "#/components/schemas/ObjectId" }
+        comment: { type: string }
+        _userId: { $ref: "#/components/schemas/ObjectId" }
+        ownerId: { $ref: "#/components/schemas/ObjectId" }
+        _approved: { type: boolean }
+        _deleted: { type: boolean }
+        beforeAutoCreated: { type: boolean }
+        afterAutoCreated: { type: boolean }
+        _changesTracking: { type: array, items: { $ref: "#/components/schemas/ChangeRecord" } }
+        _createdAt: { type: string, format: date-time }
+        _updatedAt: { type: string, format: date-time }
+
+    AttendanceUpdate:
+      type: object
+      required: [interface]
+      properties:
+        startTime: { $ref: "#/components/schemas/Minutes" }
+        endTime: { $ref: "#/components/schemas/Minutes" }
+        breaks:
+          type: array
+          items:
+            type: object
+            required: [start, end]
+            properties:
+              start: { $ref: "#/components/schemas/Minutes" }
+              end: { $ref: "#/components/schemas/Minutes" }
+        breakTime: { type: integer, description: Sum of breaks; the client always sends it with breaks }
+        attendanceCategoryId: { oneOf: [{ $ref: "#/components/schemas/ObjectId" }, { type: "null" }] }
+        attendanceSubCategoryId: { oneOf: [{ $ref: "#/components/schemas/ObjectId" }, { type: "null" }] }
+        comment: { type: string }
+        interface: { $ref: "#/components/schemas/Interface" }
+
+    AttendanceCreate:
+      allOf:
+        - $ref: "#/components/schemas/AttendanceUpdate"
+        - type: object
+          required: [_userId, date]
+          properties:
+            _userId: { $ref: "#/components/schemas/ObjectId" }
+            date: { type: string, format: date-time }
+
+    AttendanceCategory:
+      type: object
+      properties:
+        _id: { $ref: "#/components/schemas/ObjectId" }
+        name: { type: string, example: Office }
+        color: { type: string }
+        isActive: { type: boolean }
+
+    TimeOff:
+      type: object
+      description: Subset of the time-off fields.
+      properties:
+        _timeOffTypeName: { type: string, example: Vacation }
+        duration: { type: string, example: FullDay }
+        status: { type: string, example: Processed, description: e.g. Processed, Pending }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        deductedMinutes: { type: integer }
+
+    ExpectedTime:
+      type: object
+      description: All maps are keyed by YYYY-MM-DD.
+      properties:
+        requiredByDate:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              minutes: { type: integer, description: Required after time off and holidays }
+              grossMinutes: { type: integer, description: Required by the work schedule alone }
+              timeOffs: { type: array, items: { $ref: "#/components/schemas/TimeOff" } }
+              bankHolidays:
+                type: object
+                properties:
+                  holidayName: { type: string }
+                  holidayDuration: { type: string, example: FullDay }
+                  paid: { type: boolean }
+        scheduledByDate:
+          type: object
+          additionalProperties: { type: object, properties: { minutes: { type: integer } } }
+        actualScheduledByDate:
+          type: object
+          additionalProperties: { type: object, properties: { minutes: { type: integer } } }
+        scheduledForTimeOffByDate:
+          type: object
+          additionalProperties: { type: object, properties: { minutes: { type: integer } } }
+        plannedShiftByDate: { type: object }
+        requiredSoFar: { type: integer }
+        scheduledSoFar: { type: integer }
+        scheduledTotal: { type: integer }
+        timeOffSoFar: { type: integer }
+        bankHolidaysSoFar: { type: integer }
+        dailyRequiredAvailable: { type: boolean }
+        requiredUnavailable: { type: boolean }
+        publicHolidaysIncludedInContracted: { type: boolean }
+        monthlyContractedMinutes: { type: [integer, "null"] }
+        requiredMonthNetMinutes: { type: [integer, "null"] }

@@ -1,0 +1,257 @@
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use ureq::{Body, RequestBuilder, http::Response};
+
+use crate::shift::{Category, Shift};
+use crate::time::Date;
+
+const BASE: &str = "https://api.kenjo.io";
+// Kenjo's API rejects requests without the web app's Origin (see openapi.yaml).
+const ORIGIN: &str = "https://app.kenjo.io";
+
+pub struct Client {
+    agent: ureq::Agent,
+    token: String,
+}
+
+pub fn api_error(status: u16, body: &str) -> String {
+    // Kenjo sends errors as a bare JSON string.
+    let msg = serde_json::from_str::<String>(body).unwrap_or_else(|_| body.to_string());
+    if status == 401 {
+        return format!("Kenjo rejected the token ({msg}).\n{LOGIN_STEPS}");
+    }
+    format!("Kenjo error {status}: {msg}")
+}
+
+/// Accepts a pasted token (optionally prefixed with "Bearer ") and checks it looks like a JWT.
+pub fn clean_token(input: &str) -> Result<String, String> {
+    let t = input.trim();
+    let t = t.strip_prefix("Bearer ").unwrap_or(t).trim();
+    let parts: Vec<&str> = t.split('.').collect();
+    let base64url = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if t.starts_with("eyJ") && parts.len() == 3 && parts.iter().all(base64url) {
+        Ok(t.to_string())
+    } else {
+        Err(format!(
+            "that doesn't look like a Kenjo token (one line starting with eyJ, three parts separated by dots).\n{LOGIN_STEPS}"
+        ))
+    }
+}
+
+pub const LOGIN_STEPS: &str = "\
+To log in (a token lasts 48 h from your last Kenjo sign-in; sign out and back in first to get all 48 h):
+  1. Open https://app.kenjo.io in your browser, signed in.
+  2. Open the developer console (Cmd+Option+I, Console tab) and run these two lines, one at a time:
+       r = await (await fetch('https://api.kenjo.io/auth/cookie',{credentials:'include'})).json(); r.access_token ? 'token ready' : r
+       copy(r.access_token)
+  3. In the terminal, before copying or screenshotting anything else:
+       pbpaste | kenjo login";
+
+const WARN_BELOW_SECS: i64 = 4 * 3600;
+
+fn base64url_decode(s: &str) -> Option<Vec<u8>> {
+    let (mut out, mut buf, mut bits) = (Vec::new(), 0u32, 0u32);
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            b'=' => continue,
+            _ => return None,
+        } as u32;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// The token's `exp` claim (unix seconds), read without checking the signature.
+pub fn token_expiry(token: &str) -> Option<i64> {
+    let payload = base64url_decode(token.split('.').nth(1)?)?;
+    serde_json::from_slice::<Value>(&payload).ok()?["exp"].as_i64()
+}
+
+pub fn fmt_remaining(secs: i64) -> String {
+    match secs {
+        ..=0 => "expired".into(),
+        3600.. => format!("{} h", secs / 3600),
+        _ => format!("{} min", (secs / 60).max(1)),
+    }
+}
+
+/// Err when the token has expired, Ok(Some(warning)) when it expires soon.
+pub fn check_expiry(token: &str, now: i64) -> Result<Option<String>, String> {
+    let Some(exp) = token_expiry(token) else { return Ok(None) };
+    let left = exp - now;
+    if left <= 0 {
+        return Err(format!("your Kenjo token has expired.\n{LOGIN_STEPS}"));
+    }
+    if left < WARN_BELOW_SECS {
+        return Ok(Some(format!(
+            "your Kenjo token expires in {}; log in again soon with pbpaste | kenjo login (steps: kenjo login --help)",
+            fmt_remaining(left)
+        )));
+    }
+    Ok(None)
+}
+
+fn parse<T: DeserializeOwned>(text: &str) -> Result<T, String> {
+    serde_json::from_str(text).map_err(|e| format!("unexpected answer from Kenjo: {e}"))
+}
+
+impl Client {
+    pub fn new(token: &str) -> Self {
+        let agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        Client { agent, token: token.to_string() }
+    }
+
+    fn headers<B>(&self, r: RequestBuilder<B>) -> RequestBuilder<B> {
+        r.header("Authorization", format!("Bearer {}", self.token))
+            .header("Origin", ORIGIN)
+            .header("Accept", "application/json")
+    }
+
+    fn read(res: Result<Response<Body>, ureq::Error>, expect: u16) -> Result<String, String> {
+        let mut res = res.map_err(|e| format!("could not reach Kenjo: {e}"))?;
+        let status = res.status().as_u16();
+        let text = res.body_mut().read_to_string().map_err(|e| format!("could not read Kenjo's answer: {e}"))?;
+        if status != expect {
+            return Err(api_error(status, &text));
+        }
+        Ok(text)
+    }
+
+    fn get(&self, path: &str) -> Result<String, String> {
+        Self::read(self.headers(self.agent.get(format!("{BASE}{path}"))).call(), 200)
+    }
+
+    fn post(&self, path: &str, body: &Value, expect: u16) -> Result<String, String> {
+        Self::read(self.headers(self.agent.post(format!("{BASE}{path}"))).send_json(body), expect)
+    }
+
+    /// Returns the signed-in user's (id, email).
+    pub fn me(&self) -> Result<(String, String), String> {
+        let v: Value = parse(&self.get("/user-account-db/user-accounts/me")?)?;
+        match (v["_id"].as_str(), v["email"].as_str()) {
+            (Some(id), email) => Ok((id.to_string(), email.unwrap_or("?").to_string())),
+            _ => Err("unexpected answer from Kenjo: no user id".into()),
+        }
+    }
+
+    pub fn shifts(&self, user: &str, from: Date, to: Date) -> Result<Vec<Shift>, String> {
+        let q = json!({
+            "_userId": user,
+            "date": {"$gte": format!("{from}T00:00:00.000Z"), "$lte": format!("{to}T23:59:59.999Z")},
+            "_deleted": false,
+        });
+        parse(&self.post("/user-attendance-db/find", &q, 200)?)
+    }
+
+    pub fn shift(&self, id: &str) -> Result<Shift, String> {
+        let found: Vec<Shift> = parse(&self.post("/user-attendance-db/find", &json!({"_id": id}), 200)?)?;
+        found.into_iter().next().ok_or_else(|| format!("shift {id} not found after saving"))
+    }
+
+    pub fn categories(&self) -> Result<Vec<Category>, String> {
+        parse(&self.get("/attendance-category-db/all")?)
+    }
+
+    pub fn create(&self, body: &Value) -> Result<Shift, String> {
+        parse(&self.post("/user-attendance-db", body, 201)?)
+    }
+
+    pub fn update(&self, id: &str, body: &Value) -> Result<(), String> {
+        let req = self.headers(self.agent.put(format!("{BASE}/user-attendance-db/{id}")));
+        Self::read(req.send_json(body), 200).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unauthorized_says_how_to_log_in_again() {
+        let e = api_error(401, "\"PROGRAMMING ERROR: The received JWT token has not a valid format.\"");
+        assert!(e.contains("pbpaste | kenjo login"), "{e}");
+        assert!(e.contains("The received JWT token has not a valid format."), "{e}");
+    }
+
+    #[test]
+    fn other_errors_show_status_and_unquoted_message() {
+        assert_eq!(
+            api_error(400, "\"Not allowed by CORS from undefined\""),
+            "Kenjo error 400: Not allowed by CORS from undefined"
+        );
+    }
+
+    #[test]
+    fn token_is_trimmed_and_bearer_stripped() {
+        assert_eq!(clean_token("  Bearer eyJhbGc.eyJzdWI.c2ln-_x\n").unwrap(), "eyJhbGc.eyJzdWI.c2ln-_x");
+    }
+
+    #[test]
+    fn rejects_text_that_is_not_a_token() {
+        for bad in ["Paste this:\nfetch('x')…", "pbpaste | kenjo login", "eyJa.b", ""] {
+            let e = clean_token(bad).unwrap_err();
+            assert!(e.contains("eyJ"), "{bad:?} → {e}");
+        }
+    }
+
+    // Payload {"sub":"U1","exp":1765000000}
+    const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJVMSIsImV4cCI6MTc2NTAwMDAwMH0.c2ln";
+    const EXP: i64 = 1_765_000_000;
+
+    #[test]
+    fn reads_expiry_from_token() {
+        assert_eq!(token_expiry(JWT), Some(EXP));
+        assert_eq!(token_expiry("not.a.token"), None);
+    }
+
+    #[test]
+    fn formats_time_left() {
+        assert_eq!(fmt_remaining(23 * 3600 + 100), "23 h");
+        assert_eq!(fmt_remaining(45 * 60), "45 min");
+        assert_eq!(fmt_remaining(0), "expired");
+    }
+
+    #[test]
+    fn fresh_token_passes_quietly() {
+        assert_eq!(check_expiry(JWT, EXP - 10 * 3600), Ok(None));
+    }
+
+    #[test]
+    fn token_close_to_expiry_warns() {
+        let w = check_expiry(JWT, EXP - 45 * 60).unwrap().unwrap();
+        assert!(w.contains("45 min") && w.contains("pbpaste | kenjo login"), "{w}");
+    }
+
+    #[test]
+    fn expired_token_fails_with_login_steps() {
+        let e = check_expiry(JWT, EXP + 1).unwrap_err();
+        assert!(e.contains("expired") && e.contains("copy(r.access_token)"), "{e}");
+    }
+
+    #[test]
+    fn undecodable_token_is_left_to_kenjo() {
+        assert_eq!(check_expiry("eyJa.b.c", 0), Ok(None));
+    }
+
+    #[test]
+    fn login_errors_show_the_console_steps() {
+        assert!(api_error(401, "\"x\"").contains("copy(r.access_token)"));
+        assert!(clean_token("nope").unwrap_err().contains("copy(r.access_token)"));
+    }
+
+    #[test]
+    fn non_string_error_body_is_shown_as_is() {
+        assert_eq!(api_error(500, "{\"oops\":1}"), "Kenjo error 500: {\"oops\":1}");
+    }
+}
