@@ -1,8 +1,9 @@
 [package]
 name = "kenjo-cli"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Read and set Kenjo attendance shifts and request time off from the command line"
+license = "MIT"
 publish = false
 
 [[bin]]

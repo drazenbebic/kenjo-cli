@@ -1,6 +1,9 @@
 openapi: 3.1.0
 info:
   title: Kenjo web app API (unofficial)
+  license:
+    name: MIT
+    identifier: MIT
   version: "2026-12-04"
   description: |
     The internal API that the Kenjo web app (app.kenjo.io) calls, limited to what
