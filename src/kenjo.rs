@@ -163,6 +163,22 @@ impl Client {
         )
     }
 
+    /// Any call, for exploring the API (`kenjo api`).
+    pub fn raw(&self, method: &str, path: &str, body: Option<&Value>) -> Result<String, String> {
+        let empty = json!({});
+        let body = body.unwrap_or(&empty);
+        match method {
+            "GET" => self.get(path),
+            "POST" => self.post(path, body),
+            "PUT" => self.put(path, body),
+            "DELETE" => Self::read(
+                self.headers(self.agent.delete(format!("{BASE}{path}")))
+                    .call(),
+            ),
+            _ => Err(format!("unsupported method {method}")),
+        }
+    }
+
     /// Returns the signed-in user's (id, email).
     pub fn me(&self) -> Result<(String, String), String> {
         let v: Value = parse(&self.get("/user-account-db/user-accounts/me")?)?;

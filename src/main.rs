@@ -1,3 +1,4 @@
+mod api;
 mod config;
 mod kenjo;
 mod set;
@@ -96,6 +97,22 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Call any Kenjo API path with the saved login, e.g. `kenjo api GET /attendance-category-db/all`
+    #[command(hide = true)]
+    Api {
+        /// GET, POST, PUT or DELETE
+        method: String,
+        /// Path on api.kenjo.io; `{me}` is your user id
+        path: String,
+        /// JSON body; `{me}` is your user id
+        body: Option<String>,
+        /// Allow calls that can change data (anything but GET and POSTs to …/find or …/pre-request)
+        #[arg(long)]
+        write: bool,
+        /// Show ids instead of {id}
+        #[arg(long)]
+        show_ids: bool,
+    },
 }
 
 fn main() {
@@ -136,7 +153,51 @@ fn run(cli: Cli) -> Result<(), String> {
             yes,
         ),
         Cmd::Cancel { date, note, yes } => cancel(&date, note.as_deref(), yes),
+        Cmd::Api {
+            method,
+            path,
+            body,
+            write,
+            show_ids,
+        } => api_call(&method, &path, body.as_deref(), write, show_ids),
     }
+}
+
+fn api_call(
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    write: bool,
+    show_ids: bool,
+) -> Result<(), String> {
+    let method = api::parse_method(method)?;
+    let cfg = load_config()?;
+    let path = api::expand_me(path, &cfg.user_id);
+    if !path.starts_with('/') {
+        return Err(format!("path must start with /, got {path:?}"));
+    }
+    if api::needs_write(method, &path) && !write {
+        return Err(format!(
+            "{method} {path} can change data in Kenjo; pass --write to send it"
+        ));
+    }
+    let body = body
+        .map(|b| serde_json::from_str(&api::expand_me(b, &cfg.user_id)))
+        .transpose()
+        .map_err(|e| format!("body is not valid JSON: {e}"))?;
+    let text = Client::new(&cfg.token).raw(method, &path, body.as_ref())?;
+    let pretty = serde_json::from_str::<serde_json::Value>(&text)
+        .map(|v| format!("{v:#}"))
+        .unwrap_or(text);
+    println!(
+        "{}",
+        if show_ids {
+            pretty
+        } else {
+            api::mask_ids(&pretty)
+        }
+    );
+    Ok(())
 }
 
 fn login() -> Result<(), String> {
