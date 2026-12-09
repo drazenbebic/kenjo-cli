@@ -384,7 +384,7 @@ components:
       type: object
       required: [access_token, token_type]
       properties:
-        access_token: { type: string, description: JWT, valid 48 h }
+        access_token: { type: string, description: "JWT, valid 48 h" }
         token_type: { type: string, const: Bearer }
 
     UserAccount:
@@ -563,7 +563,7 @@ components:
       properties:
         _timeOffTypeName: { type: string, example: Vacation }
         duration: { type: string, example: FullDay }
-        status: { type: string, example: Processed, description: e.g. Processed, Pending }
+        status: { type: string, example: Processed, description: "e.g. Processed, Pending" }
         from: { type: string, format: date-time }
         to: { type: string, format: date-time }
         deductedMinutes: { type: integer }
