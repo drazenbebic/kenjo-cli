@@ -1,0 +1,8 @@
+title = "kenjo-cli"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Made-up JWT used as a test vector in src/kenjo.rs"
+regexes = ['''eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiJVMSIsImV4cCI6MTc2NTAwMDAwMH0''']
