@@ -1,6 +1,7 @@
 mod api;
 mod config;
 mod kenjo;
+mod report;
 mod set;
 mod shift;
 mod time;
@@ -97,6 +98,18 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Workdays before today with no shift, or a shift without an end (default: this month)
+    Gaps {
+        /// A year, month (2026-12), day or range (FROM TO)
+        #[arg(num_args = 0..=2, value_name = "RANGE")]
+        range: Vec<String>,
+    },
+    /// Hours worked against hours required, after time off and holidays (default: this month)
+    Balance {
+        /// A year, month (2026-12), day or range (FROM TO)
+        #[arg(num_args = 0..=2, value_name = "RANGE")]
+        range: Vec<String>,
+    },
     /// Call any Kenjo API path with the saved login, e.g. `kenjo api GET /attendance-category-db/all`
     #[command(hide = true)]
     Api {
@@ -153,6 +166,8 @@ fn run(cli: Cli) -> Result<(), String> {
             yes,
         ),
         Cmd::Cancel { date, note, yes } => cancel(&date, note.as_deref(), yes),
+        Cmd::Gaps { range } => gaps(&range),
+        Cmd::Balance { range } => balance(&range),
         Cmd::Api {
             method,
             path,
@@ -161,6 +176,65 @@ fn run(cli: Cli) -> Result<(), String> {
             show_ids,
         } => api_call(&method, &path, body.as_deref(), write, show_ids),
     }
+}
+
+// shortcut: today's date in UTC, so for the first hour after local midnight it is still yesterday.
+fn today() -> time::Date {
+    time::date_from_unix_days(now() / 86_400)
+}
+
+fn range_or_this_month(range: &[String]) -> Result<(time::Date, time::Date), String> {
+    if range.is_empty() {
+        let t = today();
+        return parse_range(&[format!("{:04}-{:02}", t.y, t.m)]);
+    }
+    parse_range(range)
+}
+
+/// Expected minutes per day and the shifts for a range.
+fn required_and_shifts(
+    from: time::Date,
+    to: time::Date,
+) -> Result<(Vec<report::Required>, Vec<shift::Shift>), String> {
+    let cfg = load_config()?;
+    let client = Client::new(&cfg.token);
+    let required = report::parse_required(&client.expected_time(&cfg.user_id, from, to)?)?;
+    Ok((required, client.shifts(&cfg.user_id, from, to)?))
+}
+
+fn gaps(range: &[String]) -> Result<(), String> {
+    let (from, to) = range_or_this_month(range)?;
+    let (required, shifts) = required_and_shifts(from, to)?;
+    let today = today().to_string();
+    let found = report::find_gaps(&required, &shifts, &today);
+    if found.is_empty() {
+        println!("no gaps from {from} to {to} (checked the days before {today})");
+    }
+    for g in found {
+        println!("{g}");
+    }
+    Ok(())
+}
+
+fn balance(range: &[String]) -> Result<(), String> {
+    let (from, to) = range_or_this_month(range)?;
+    let (required, shifts) = required_and_shifts(from, to)?;
+    let today = today().to_string();
+    let b = report::balance(&required, &shifts, &today);
+    println!("{from} to {to}, days before {today}:");
+    println!("  worked    {}", time::fmt_duration(b.worked));
+    println!("  required  {}", time::fmt_duration(b.required_so_far));
+    println!(
+        "  balance   {}",
+        report::fmt_signed(b.worked - b.required_so_far)
+    );
+    if b.required_total > b.required_so_far {
+        println!(
+            "  still to work from {today}: {}",
+            time::fmt_duration(b.required_total - b.required_so_far)
+        );
+    }
+    Ok(())
 }
 
 fn api_call(

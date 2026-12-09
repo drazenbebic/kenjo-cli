@@ -117,6 +117,7 @@ impl Client {
     pub fn new(token: &str) -> Self {
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(30)))
             .build()
             .into();
         Client {
@@ -161,6 +162,13 @@ impl Client {
             self.headers(self.agent.put(format!("{BASE}{path}")))
                 .send_json(body),
         )
+    }
+
+    /// Minutes Kenjo expects per day, after time off and public holidays.
+    pub fn expected_time(&self, user: &str, from: Date, to: Date) -> Result<Value, String> {
+        parse(&self.get(&format!(
+            "/controller/user-attendance/attendance-summary/expected-time/{user}/{from}/{to}/true"
+        ))?)
     }
 
     /// Any call, for exploring the API (`kenjo api`).

@@ -122,6 +122,24 @@ pub fn parse_span(s: &str) -> Result<(u16, u16), String> {
     Ok((start, end))
 }
 
+/// The calendar date `days` days after 1970-01-01.
+pub fn date_from_unix_days(days: i64) -> Date {
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    Date {
+        y: y as i32,
+        m: m as u32,
+        d: d as u32,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,5 +239,12 @@ mod tests {
                 .contains("16:10-07:30")
         );
         assert!(parse_span("08:00").is_err());
+    }
+
+    #[test]
+    fn dates_from_unix_days() {
+        assert_eq!(date_from_unix_days(0), d("1970-01-01"));
+        assert_eq!(date_from_unix_days(20796), d("2026-12-09"));
+        assert_eq!(date_from_unix_days(21243), d("2028-02-29"));
     }
 }
