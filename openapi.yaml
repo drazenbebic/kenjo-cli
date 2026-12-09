@@ -269,7 +269,7 @@ paths:
     post:
       operationId: createTimeOffRequest
       summary: Request time off; goes to the approver if the policy requires approval
-      x-source: client-code
+      x-source: observed
       description: Body as built by the web app's request dialog. Kenjo stores `to` as the end of that day.
       requestBody:
         required: true
@@ -292,7 +292,7 @@ paths:
     put:
       operationId: cancelTimeOffRequest
       summary: Cancel a request
-      x-source: client-code
+      x-source: observed
       parameters:
         - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/ObjectId" } }
       requestBody:
