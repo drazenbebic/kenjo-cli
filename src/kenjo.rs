@@ -29,7 +29,11 @@ pub fn clean_token(input: &str) -> Result<String, String> {
     let t = input.trim();
     let t = t.strip_prefix("Bearer ").unwrap_or(t).trim();
     let parts: Vec<&str> = t.split('.').collect();
-    let base64url = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let base64url = |p: &&str| {
+        !p.is_empty()
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
     if t.starts_with("eyJ") && parts.len() == 3 && parts.iter().all(base64url) {
         Ok(t.to_string())
     } else {
@@ -89,7 +93,9 @@ pub fn fmt_remaining(secs: i64) -> String {
 
 /// Err when the token has expired, Ok(Some(warning)) when it expires soon.
 pub fn check_expiry(token: &str, now: i64) -> Result<Option<String>, String> {
-    let Some(exp) = token_expiry(token) else { return Ok(None) };
+    let Some(exp) = token_expiry(token) else {
+        return Ok(None);
+    };
     let left = exp - now;
     if left <= 0 {
         return Err(format!("your Kenjo token has expired.\n{LOGIN_STEPS}"));
@@ -109,8 +115,14 @@ fn parse<T: DeserializeOwned>(text: &str) -> Result<T, String> {
 
 impl Client {
     pub fn new(token: &str) -> Self {
-        let agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
-        Client { agent, token: token.to_string() }
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        Client {
+            agent,
+            token: token.to_string(),
+        }
     }
 
     fn headers<B>(&self, r: RequestBuilder<B>) -> RequestBuilder<B> {
@@ -123,7 +135,10 @@ impl Client {
     fn read(res: Result<Response<Body>, ureq::Error>) -> Result<String, String> {
         let mut res = res.map_err(|e| format!("could not reach Kenjo: {e}"))?;
         let status = res.status().as_u16();
-        let text = res.body_mut().read_to_string().map_err(|e| format!("could not read Kenjo's answer: {e}"))?;
+        let text = res
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| format!("could not read Kenjo's answer: {e}"))?;
         if !(200..300).contains(&status) {
             return Err(api_error(status, &text));
         }
@@ -135,11 +150,17 @@ impl Client {
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<String, String> {
-        Self::read(self.headers(self.agent.post(format!("{BASE}{path}"))).send_json(body))
+        Self::read(
+            self.headers(self.agent.post(format!("{BASE}{path}")))
+                .send_json(body),
+        )
     }
 
     fn put(&self, path: &str, body: &Value) -> Result<String, String> {
-        Self::read(self.headers(self.agent.put(format!("{BASE}{path}"))).send_json(body))
+        Self::read(
+            self.headers(self.agent.put(format!("{BASE}{path}")))
+                .send_json(body),
+        )
     }
 
     /// Returns the signed-in user's (id, email).
@@ -161,8 +182,12 @@ impl Client {
     }
 
     pub fn shift(&self, id: &str) -> Result<Shift, String> {
-        let found: Vec<Shift> = parse(&self.post("/user-attendance-db/find", &json!({"_id": id}))?)?;
-        found.into_iter().next().ok_or_else(|| format!("shift {id} not found after saving"))
+        let found: Vec<Shift> =
+            parse(&self.post("/user-attendance-db/find", &json!({"_id": id}))?)?;
+        found
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("shift {id} not found after saving"))
     }
 
     pub fn categories(&self) -> Result<Vec<Category>, String> {
@@ -174,11 +199,14 @@ impl Client {
     }
 
     pub fn update(&self, id: &str, body: &Value) -> Result<(), String> {
-        self.put(&format!("/user-attendance-db/{id}"), body).map(|_| ())
+        self.put(&format!("/user-attendance-db/{id}"), body)
+            .map(|_| ())
     }
 
     pub fn policies(&self, user: &str) -> Result<Vec<Policy>, String> {
-        parse(&self.get(&format!("/controller/time-off-user-policy/policies-assigned/{user}"))?)
+        parse(&self.get(&format!(
+            "/controller/time-off-user-policy/policies-assigned/{user}"
+        ))?)
     }
 
     pub fn requests(&self, user: &str) -> Result<Vec<Request>, String> {
@@ -196,11 +224,17 @@ impl Client {
 
     /// Ok(None): Kenjo accepted the request but its answer couldn't be read.
     pub fn create_request(&self, body: &Value) -> Result<Option<Request>, String> {
-        Ok(crate::timeoff::parse_created(&self.post("/time-off-request-db", body)?))
+        Ok(crate::timeoff::parse_created(
+            &self.post("/time-off-request-db", body)?,
+        ))
     }
 
     pub fn cancel_request(&self, id: &str, note: &str) -> Result<(), String> {
-        self.put(&format!("/time-off-request-db/{id}/cancel"), &json!({"description": note})).map(|_| ())
+        self.put(
+            &format!("/time-off-request-db/{id}/cancel"),
+            &json!({"description": note}),
+        )
+        .map(|_| ())
     }
 }
 
@@ -210,9 +244,15 @@ mod tests {
 
     #[test]
     fn unauthorized_says_how_to_log_in_again() {
-        let e = api_error(401, "\"PROGRAMMING ERROR: The received JWT token has not a valid format.\"");
+        let e = api_error(
+            401,
+            "\"PROGRAMMING ERROR: The received JWT token has not a valid format.\"",
+        );
         assert!(e.contains("pbpaste | kenjo login"), "{e}");
-        assert!(e.contains("The received JWT token has not a valid format."), "{e}");
+        assert!(
+            e.contains("The received JWT token has not a valid format."),
+            "{e}"
+        );
     }
 
     #[test]
@@ -225,12 +265,20 @@ mod tests {
 
     #[test]
     fn token_is_trimmed_and_bearer_stripped() {
-        assert_eq!(clean_token("  Bearer eyJhbGc.eyJzdWI.c2ln-_x\n").unwrap(), "eyJhbGc.eyJzdWI.c2ln-_x");
+        assert_eq!(
+            clean_token("  Bearer eyJhbGc.eyJzdWI.c2ln-_x\n").unwrap(),
+            "eyJhbGc.eyJzdWI.c2ln-_x"
+        );
     }
 
     #[test]
     fn rejects_text_that_is_not_a_token() {
-        for bad in ["Paste this:\nfetch('x')…", "pbpaste | kenjo login", "eyJa.b", ""] {
+        for bad in [
+            "Paste this:\nfetch('x')…",
+            "pbpaste | kenjo login",
+            "eyJa.b",
+            "",
+        ] {
             let e = clean_token(bad).unwrap_err();
             assert!(e.contains("eyJ"), "{bad:?} → {e}");
         }
@@ -261,13 +309,19 @@ mod tests {
     #[test]
     fn token_close_to_expiry_warns() {
         let w = check_expiry(JWT, EXP - 45 * 60).unwrap().unwrap();
-        assert!(w.contains("45 min") && w.contains("pbpaste | kenjo login"), "{w}");
+        assert!(
+            w.contains("45 min") && w.contains("pbpaste | kenjo login"),
+            "{w}"
+        );
     }
 
     #[test]
     fn expired_token_fails_with_login_steps() {
         let e = check_expiry(JWT, EXP + 1).unwrap_err();
-        assert!(e.contains("expired") && e.contains("copy(r.access_token)"), "{e}");
+        assert!(
+            e.contains("expired") && e.contains("copy(r.access_token)"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -278,11 +332,18 @@ mod tests {
     #[test]
     fn login_errors_show_the_console_steps() {
         assert!(api_error(401, "\"x\"").contains("copy(r.access_token)"));
-        assert!(clean_token("nope").unwrap_err().contains("copy(r.access_token)"));
+        assert!(
+            clean_token("nope")
+                .unwrap_err()
+                .contains("copy(r.access_token)")
+        );
     }
 
     #[test]
     fn non_string_error_body_is_shown_as_is() {
-        assert_eq!(api_error(500, "{\"oops\":1}"), "Kenjo error 500: {\"oops\":1}");
+        assert_eq!(
+            api_error(500, "{\"oops\":1}"),
+            "Kenjo error 500: {\"oops\":1}"
+        );
     }
 }

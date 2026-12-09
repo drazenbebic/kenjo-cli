@@ -60,7 +60,12 @@ pub enum Half {
 const START: &str = "StartOfDay";
 const HALF: &str = "HalfOfDay";
 const END: &str = "EndOfDay";
-const FINISHED: [&str; 4] = ["Cancelled", "CancelledAfterProcessed", "Declined", "Expired"];
+const FINISHED: [&str; 4] = [
+    "Cancelled",
+    "CancelledAfterProcessed",
+    "Declined",
+    "Expired",
+];
 
 impl Request {
     pub fn start_day(&self) -> String {
@@ -88,20 +93,34 @@ fn half_label(from: Option<&str>, to: Option<&str>, same_day: bool) -> String {
     if to == Some(HALF) {
         edges.push("until noon");
     }
-    if edges.is_empty() { String::new() } else { format!(" ({})", edges.join(", ")) }
+    if edges.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", edges.join(", "))
+    }
 }
 
 fn span(from: &str, to: &str) -> String {
-    if from == to { from.to_string() } else { format!("{from} to {to}") }
+    if from == to {
+        from.to_string()
+    } else {
+        format!("{from} to {to}")
+    }
 }
 
 pub fn resolve_policy<'a>(policies: &'a [Policy], name: &str) -> Result<&'a Policy, String> {
     match policies.iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
-        Some(p) if p.kind == "Hour" => Err(format!("{} is counted in hours; kenjo only requests day-based time off", p.name)),
+        Some(p) if p.kind == "Hour" => Err(format!(
+            "{} is counted in hours; kenjo only requests day-based time off",
+            p.name
+        )),
         Some(p) => Ok(p),
         None => {
             let names: Vec<&str> = policies.iter().map(|p| p.name.as_str()).collect();
-            Err(format!("unknown type {name:?}; choose one of: {}", names.join(", ")))
+            Err(format!(
+                "unknown type {name:?}; choose one of: {}",
+                names.join(", ")
+            ))
         }
     }
 }
@@ -140,16 +159,28 @@ pub fn fmt_days(days: f64) -> String {
     if days == 1.0 {
         return "1 day".into();
     }
-    if days.fract() == 0.0 { format!("{} days", days as i64) } else { format!("{days} days") }
+    if days.fract() == 0.0 {
+        format!("{} days", days as i64)
+    } else {
+        format!("{days} days")
+    }
 }
 
-pub fn preview_line(policy: &Policy, from: Date, to: Date, half: Option<Half>, p: &Preview) -> Result<String, String> {
+pub fn preview_line(
+    policy: &Policy,
+    from: Date,
+    to: Date,
+    half: Option<Half>,
+    p: &Preview,
+) -> Result<String, String> {
     let (from, to) = (from.to_string(), to.to_string());
     let dates = span(&from, &to);
     if p.conflict == Some(true) {
         let kind = p.conflict_type.as_deref().unwrap_or("unknown");
         return Err(if kind.contains("NonWorkingTime") {
-            format!("{dates} has no working days (weekend or public holiday), so there is nothing to request")
+            format!(
+                "{dates} has no working days (weekend or public holiday), so there is nothing to request"
+            )
         } else if kind.contains("Overlap") {
             format!("{dates} overlaps an existing request; see kenjo requests {from} {to}")
         } else {
@@ -158,7 +189,9 @@ pub fn preview_line(policy: &Policy, from: Date, to: Date, half: Option<Half>, p
     }
     let days = p.working_time.unwrap_or(0.0);
     if days <= 0.0 {
-        return Err(format!("{dates} has no working days, so there is nothing to request"));
+        return Err(format!(
+            "{dates} has no working days, so there is nothing to request"
+        ));
     }
     let label = match half {
         Some(Half::Morning) => " (morning)",
@@ -181,7 +214,11 @@ pub fn preview_line(policy: &Policy, from: Date, to: Date, half: Option<Half>, p
 
 pub fn overlapping(requests: &[Request], from: Date, to: Date) -> Vec<Request> {
     let (from, to) = (from.to_string(), to.to_string());
-    let mut out: Vec<Request> = requests.iter().filter(|r| r.start_day() <= to && r.end_day() >= from).cloned().collect();
+    let mut out: Vec<Request> = requests
+        .iter()
+        .filter(|r| r.start_day() <= to && r.end_day() >= from)
+        .cloned()
+        .collect();
     out.sort_by(|a, b| a.from.cmp(&b.from));
     out
 }
@@ -189,12 +226,17 @@ pub fn overlapping(requests: &[Request], from: Date, to: Date) -> Vec<Request> {
 pub fn format_requests(requests: &[Request]) -> String {
     let mut sorted = requests.to_vec();
     sorted.sort_by(|a, b| a.from.cmp(&b.from));
-    let width = sorted.iter().map(|r| r.policy_name.as_deref().unwrap_or("?").len()).max().unwrap_or(0);
+    let width = sorted
+        .iter()
+        .map(|r| r.policy_name.as_deref().unwrap_or("?").len())
+        .max()
+        .unwrap_or(0);
     sorted
         .iter()
         .map(|r| {
             let (start, end) = (r.start_day(), r.end_day());
-            let dates = span(&start, &end) + &half_label(r.part_from.as_deref(), r.part_to.as_deref(), start == end);
+            let dates = span(&start, &end)
+                + &half_label(r.part_from.as_deref(), r.part_to.as_deref(), start == end);
             let name = r.policy_name.as_deref().unwrap_or("?");
             let days = r.working_time.map(fmt_days).unwrap_or_else(|| "?".into());
             format!("{dates:<24}  {name:<width$}  {days:<9}  {}\n", r.status)
@@ -204,21 +246,32 @@ pub fn format_requests(requests: &[Request]) -> String {
 
 pub fn find_cancelable(requests: &[Request], day: Date) -> Result<&Request, String> {
     let day = day.to_string();
-    let live: Vec<&Request> =
-        requests.iter().filter(|r| r.start_day() == day && !FINISHED.contains(&r.status.as_str())).collect();
+    let live: Vec<&Request> = requests
+        .iter()
+        .filter(|r| r.start_day() == day && !FINISHED.contains(&r.status.as_str()))
+        .collect();
     match live.as_slice() {
-        [] => Err(format!("no live request starts on {day}; see kenjo requests {day}")),
+        [] => Err(format!(
+            "no live request starts on {day}; see kenjo requests {day}"
+        )),
         [one] => Ok(one),
         many => {
             let list: Vec<Request> = many.iter().map(|r| (*r).clone()).collect();
-            Err(format!("{day} has {} live requests; cancel the right one in the web app:\n{}", many.len(), format_requests(&list)))
+            Err(format!(
+                "{day} has {} live requests; cancel the right one in the web app:\n{}",
+                many.len(),
+                format_requests(&list)
+            ))
         }
     }
 }
 
 /// Only the user's own requests (a guard in case Kenjo ignores the `_userId` filter).
 pub fn own(requests: Vec<Request>, user: &str) -> Vec<Request> {
-    requests.into_iter().filter(|r| r.user_id.as_deref() == Some(user)).collect()
+    requests
+        .into_iter()
+        .filter(|r| r.user_id.as_deref() == Some(user))
+        .collect()
 }
 
 /// The created request, if Kenjo's answer can be read; None means "sent, but the answer was unexpected".
@@ -235,7 +288,11 @@ pub fn cancel_outcome(requests: &[Request], id: &str) -> String {
             if FINISHED.contains(&r.status.as_str()) {
                 format!("cancelled: {}", row.trim_end())
             } else {
-                format!("cancel sent, but Kenjo still shows it as {} (it may need your approver first):\n{}", r.status, row.trim_end())
+                format!(
+                    "cancel sent, but Kenjo still shows it as {} (it may need your approver first):\n{}",
+                    r.status,
+                    row.trim_end()
+                )
             }
         }
     }
@@ -259,7 +316,14 @@ mod tests {
         .unwrap()
     }
 
-    fn req(id: &str, from: &str, to: &str, parts: (&str, &str), status: &str, days: f64) -> Request {
+    fn req(
+        id: &str,
+        from: &str,
+        to: &str,
+        parts: (&str, &str),
+        status: &str,
+        days: f64,
+    ) -> Request {
         serde_json::from_value(json!({
             "_id": id, "_policyName": "Urlaub", "_policyId": "P_VAC", "_userId": "U1",
             "from": format!("{from}T00:00:00.000Z"), "to": format!("{to}T23:59:59.999Z"),
@@ -291,7 +355,15 @@ mod tests {
     #[test]
     fn full_day_body() {
         let p = &policies()[0];
-        let b = request_body("U1", p, d("2027-02-15"), d("2027-02-19"), None, Some("Ski trip")).unwrap();
+        let b = request_body(
+            "U1",
+            p,
+            d("2027-02-15"),
+            d("2027-02-19"),
+            None,
+            Some("Ski trip"),
+        )
+        .unwrap();
         assert_eq!(
             b,
             json!({"_userId": "U1", "_policyId": "P_VAC", "from": "2027-02-15T00:00:00.000Z", "to": "2027-02-19T00:00:00.000Z",
@@ -302,23 +374,63 @@ mod tests {
     #[test]
     fn half_day_bodies() {
         let p = &policies()[0];
-        let m = request_body("U1", p, d("2027-02-15"), d("2027-02-15"), Some(Half::Morning), None).unwrap();
-        assert_eq!((m["partOfDayFrom"].as_str(), m["partOfDayTo"].as_str()), (Some("StartOfDay"), Some("HalfOfDay")));
+        let m = request_body(
+            "U1",
+            p,
+            d("2027-02-15"),
+            d("2027-02-15"),
+            Some(Half::Morning),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (m["partOfDayFrom"].as_str(), m["partOfDayTo"].as_str()),
+            (Some("StartOfDay"), Some("HalfOfDay"))
+        );
         assert_eq!(m["description"], json!(""));
-        let a = request_body("U1", p, d("2027-02-15"), d("2027-02-15"), Some(Half::Afternoon), None).unwrap();
-        assert_eq!((a["partOfDayFrom"].as_str(), a["partOfDayTo"].as_str()), (Some("HalfOfDay"), Some("EndOfDay")));
+        let a = request_body(
+            "U1",
+            p,
+            d("2027-02-15"),
+            d("2027-02-15"),
+            Some(Half::Afternoon),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (a["partOfDayFrom"].as_str(), a["partOfDayTo"].as_str()),
+            (Some("HalfOfDay"), Some("EndOfDay"))
+        );
     }
 
     #[test]
     fn half_day_needs_a_single_day() {
         let p = &policies()[0];
-        let e = request_body("U1", p, d("2027-02-15"), d("2027-02-16"), Some(Half::Morning), None).unwrap_err();
+        let e = request_body(
+            "U1",
+            p,
+            d("2027-02-15"),
+            d("2027-02-16"),
+            Some(Half::Morning),
+            None,
+        )
+        .unwrap_err();
         assert!(e.contains("--half"), "{e}");
     }
 
     #[test]
     fn backwards_range_is_refused() {
-        assert!(request_body("U1", &policies()[0], d("2027-02-16"), d("2027-02-15"), None, None).is_err());
+        assert!(
+            request_body(
+                "U1",
+                &policies()[0],
+                d("2027-02-16"),
+                d("2027-02-15"),
+                None,
+                None
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -334,46 +446,83 @@ mod tests {
 
     #[test]
     fn preview_in_next_cycle_shows_next_balance() {
-        let p = preview(json!({"conflict": false, "workingTime": 1, "workingTimeCurrentCycle": 0, "newAvailable": 3,
-                               "nextCycleWorkingTime": 1, "nextCycleAvailable": 24}));
-        let line = preview_line(&policies()[0], d("2027-02-15"), d("2027-02-15"), None, &p).unwrap();
-        assert!(line.contains("Urlaub") && line.contains("2027-02-15") && line.contains("1 day"), "{line}");
-        assert!(line.contains("24 days left next cycle") && !line.contains("this cycle"), "{line}");
+        let p = preview(
+            json!({"conflict": false, "workingTime": 1, "workingTimeCurrentCycle": 0, "newAvailable": 3,
+                               "nextCycleWorkingTime": 1, "nextCycleAvailable": 24}),
+        );
+        let line =
+            preview_line(&policies()[0], d("2027-02-15"), d("2027-02-15"), None, &p).unwrap();
+        assert!(
+            line.contains("Urlaub") && line.contains("2027-02-15") && line.contains("1 day"),
+            "{line}"
+        );
+        assert!(
+            line.contains("24 days left next cycle") && !line.contains("this cycle"),
+            "{line}"
+        );
     }
 
     #[test]
     fn preview_in_current_cycle_shows_current_balance() {
-        let p = preview(json!({"conflict": false, "workingTime": 0.5, "workingTimeCurrentCycle": 0.5, "newAvailable": 2.5,
-                               "nextCycleWorkingTime": 0, "nextCycleAvailable": 25}));
-        let line = preview_line(&policies()[0], d("2026-12-18"), d("2026-12-18"), Some(Half::Morning), &p).unwrap();
-        assert!(line.contains("(morning)") && line.contains("0.5 days") && line.contains("2.5 days left this cycle"), "{line}");
+        let p = preview(
+            json!({"conflict": false, "workingTime": 0.5, "workingTimeCurrentCycle": 0.5, "newAvailable": 2.5,
+                               "nextCycleWorkingTime": 0, "nextCycleAvailable": 25}),
+        );
+        let line = preview_line(
+            &policies()[0],
+            d("2026-12-18"),
+            d("2026-12-18"),
+            Some(Half::Morning),
+            &p,
+        )
+        .unwrap();
+        assert!(
+            line.contains("(morning)")
+                && line.contains("0.5 days")
+                && line.contains("2.5 days left this cycle"),
+            "{line}"
+        );
         assert!(!line.contains("next cycle"), "{line}");
     }
 
     #[test]
     fn overlap_conflict_is_refused() {
         let p = preview(json!({"conflict": true, "conflictType": "RequestConflictOverlapRequest"}));
-        assert!(preview_line(&policies()[0], d("2027-03-04"), d("2027-03-04"), None, &p).unwrap_err().contains("overlaps"));
+        assert!(
+            preview_line(&policies()[0], d("2027-03-04"), d("2027-03-04"), None, &p)
+                .unwrap_err()
+                .contains("overlaps")
+        );
     }
 
     #[test]
     fn weekend_or_holiday_conflict_says_no_working_days() {
         let p = preview(json!({"conflict": true, "conflictType": "RequestConflictNonWorkingTime"}));
-        let e = preview_line(&policies()[0], d("2027-02-13"), d("2027-02-14"), None, &p).unwrap_err();
-        assert!(e.contains("no working days") && !e.contains("overlaps"), "{e}");
+        let e =
+            preview_line(&policies()[0], d("2027-02-13"), d("2027-02-14"), None, &p).unwrap_err();
+        assert!(
+            e.contains("no working days") && !e.contains("overlaps"),
+            "{e}"
+        );
     }
 
     #[test]
     fn other_conflicts_name_kenjos_reason() {
-        let p = preview(json!({"conflict": true, "conflictType": "RequestConflictRestrictionEvent"}));
-        let e = preview_line(&policies()[0], d("2027-08-02"), d("2027-08-02"), None, &p).unwrap_err();
-        assert!(e.contains("RequestConflictRestrictionEvent") && !e.contains("overlaps"), "{e}");
+        let p =
+            preview(json!({"conflict": true, "conflictType": "RequestConflictRestrictionEvent"}));
+        let e =
+            preview_line(&policies()[0], d("2027-08-02"), d("2027-08-02"), None, &p).unwrap_err();
+        assert!(
+            e.contains("RequestConflictRestrictionEvent") && !e.contains("overlaps"),
+            "{e}"
+        );
     }
 
     #[test]
     fn no_working_days_is_refused() {
         let p = preview(json!({"conflict": false, "workingTime": 0}));
-        let e = preview_line(&policies()[0], d("2027-02-13"), d("2027-02-14"), None, &p).unwrap_err();
+        let e =
+            preview_line(&policies()[0], d("2027-02-13"), d("2027-02-14"), None, &p).unwrap_err();
         assert!(e.contains("no working days"), "{e}");
     }
 
@@ -381,51 +530,114 @@ mod tests {
         vec![
             req("R3", "2027-07-19", "2027-07-30", FULL, "Pending", 10.0),
             req("R1", "2027-01-15", "2027-01-15", FULL, "Processed", 1.0),
-            req("R2", "2027-03-04", "2027-03-04", ("StartOfDay", "HalfOfDay"), "Pending", 0.5),
+            req(
+                "R2",
+                "2027-03-04",
+                "2027-03-04",
+                ("StartOfDay", "HalfOfDay"),
+                "Pending",
+                0.5,
+            ),
             req("R0", "2027-03-04", "2027-03-04", FULL, "Cancelled", 1.0),
         ]
     }
 
     #[test]
     fn overlapping_keeps_requests_touching_the_range_sorted() {
-        let ids: Vec<String> = overlapping(&sample(), d("2027-03-01"), d("2027-07-31")).into_iter().map(|r| r.id).collect();
+        let ids: Vec<String> = overlapping(&sample(), d("2027-03-01"), d("2027-07-31"))
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
         // sorted by start; requests starting the same day keep Kenjo's order
         assert_eq!(ids, ["R2", "R0", "R3"]);
-        assert_eq!(overlapping(&sample(), d("2027-07-25"), d("2027-07-25")).len(), 1);
+        assert_eq!(
+            overlapping(&sample(), d("2027-07-25"), d("2027-07-25")).len(),
+            1
+        );
     }
 
     #[test]
     fn request_rows() {
         let out = format_requests(&sample());
-        assert!(out.contains("2027-07-19 to 2027-07-30") && out.contains("10 days") && out.contains("Pending"), "{out}");
+        assert!(
+            out.contains("2027-07-19 to 2027-07-30")
+                && out.contains("10 days")
+                && out.contains("Pending"),
+            "{out}"
+        );
         let half = out.lines().find(|l| l.contains("0.5 days")).unwrap();
-        assert!(half.contains("2027-03-04") && half.contains("(morning)"), "{out}");
+        assert!(
+            half.contains("2027-03-04") && half.contains("(morning)"),
+            "{out}"
+        );
     }
 
     #[test]
     fn cancel_finds_the_live_request_on_that_day() {
-        assert_eq!(find_cancelable(&sample(), d("2027-03-04")).unwrap().id, "R2");
+        assert_eq!(
+            find_cancelable(&sample(), d("2027-03-04")).unwrap().id,
+            "R2"
+        );
     }
 
     #[test]
     fn cancel_refuses_missing_or_ambiguous() {
-        assert!(find_cancelable(&sample(), d("2027-03-05")).unwrap_err().contains("2027-03-05"));
+        assert!(
+            find_cancelable(&sample(), d("2027-03-05"))
+                .unwrap_err()
+                .contains("2027-03-05")
+        );
         let mut two = sample();
         two.push(req("R4", "2027-07-19", "2027-07-19", FULL, "Approved", 1.0));
         let e = find_cancelable(&two, d("2027-07-19")).unwrap_err();
-        assert!(e.contains("2027-07-19 to 2027-07-30") && e.contains("Approved"), "{e}");
+        assert!(
+            e.contains("2027-07-19 to 2027-07-30") && e.contains("Approved"),
+            "{e}"
+        );
     }
 
     #[test]
     fn multi_day_half_edges_are_labelled_per_edge() {
-        let from_afternoon = req("A", "2027-03-04", "2027-03-09", ("HalfOfDay", "EndOfDay"), "Pending", 3.5);
-        let until_noon = req("B", "2027-04-12", "2027-04-14", ("StartOfDay", "HalfOfDay"), "Pending", 2.5);
-        let both = req("C", "2027-03-01", "2027-03-03", ("HalfOfDay", "HalfOfDay"), "Pending", 2.0);
+        let from_afternoon = req(
+            "A",
+            "2027-03-04",
+            "2027-03-09",
+            ("HalfOfDay", "EndOfDay"),
+            "Pending",
+            3.5,
+        );
+        let until_noon = req(
+            "B",
+            "2027-04-12",
+            "2027-04-14",
+            ("StartOfDay", "HalfOfDay"),
+            "Pending",
+            2.5,
+        );
+        let both = req(
+            "C",
+            "2027-03-01",
+            "2027-03-03",
+            ("HalfOfDay", "HalfOfDay"),
+            "Pending",
+            2.0,
+        );
         let out = format_requests(&[from_afternoon, until_noon, both]);
         let row = |d: &str| out.lines().find(|l| l.starts_with(d)).unwrap().to_string();
-        assert!(row("2027-03-04").contains("from afternoon") && !row("2027-03-04").contains("(afternoon)"), "{out}");
-        assert!(row("2027-04-12").contains("until noon") && !row("2027-04-12").contains("(morning)"), "{out}");
-        assert!(row("2027-03-01").contains("from afternoon") && row("2027-03-01").contains("until noon"), "{out}");
+        assert!(
+            row("2027-03-04").contains("from afternoon")
+                && !row("2027-03-04").contains("(afternoon)"),
+            "{out}"
+        );
+        assert!(
+            row("2027-04-12").contains("until noon") && !row("2027-04-12").contains("(morning)"),
+            "{out}"
+        );
+        assert!(
+            row("2027-03-01").contains("from afternoon")
+                && row("2027-03-01").contains("until noon"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -452,9 +664,16 @@ mod tests {
     fn cancel_outcome_reports_what_kenjo_now_shows() {
         let mut list = sample();
         list[2].status = "Cancelled".into(); // R2
-        assert!(cancel_outcome(&list, "R2").starts_with("cancelled: 2027-03-04"), "{}", cancel_outcome(&list, "R2"));
+        assert!(
+            cancel_outcome(&list, "R2").starts_with("cancelled: 2027-03-04"),
+            "{}",
+            cancel_outcome(&list, "R2")
+        );
         let still = cancel_outcome(&sample(), "R2");
-        assert!(still.contains("still") && still.contains("Pending"), "{still}");
+        assert!(
+            still.contains("still") && still.contains("Pending"),
+            "{still}"
+        );
         assert!(cancel_outcome(&sample(), "GONE").contains("no longer lists"));
     }
 }

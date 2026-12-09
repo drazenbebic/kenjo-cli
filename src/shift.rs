@@ -27,7 +27,9 @@ pub struct Shift {
 }
 
 /// `#[serde(default)]` only covers a missing field; Kenjo may also send `null`.
-fn null_as_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+fn null_as_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
+    d: D,
+) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
@@ -71,7 +73,10 @@ pub fn format_table(shifts: &[Shift], cats: &[Category]) -> String {
         out += "\n";
     }
     let total: i64 = shifts.iter().filter_map(Shift::minutes).sum();
-    out += &format!("{:>ROW_TO_DURATION_END$}\n", format!("total {}", fmt_duration(total)));
+    out += &format!(
+        "{:>ROW_TO_DURATION_END$}\n",
+        format!("total {}", fmt_duration(total))
+    );
     out
 }
 
@@ -89,13 +94,24 @@ pub fn format_row(s: &Shift, cats: &[Category]) -> String {
         let list: Vec<String> = s
             .breaks
             .iter()
-            .map(|b| format!("{}-{}", fmt_hhmm(b.start), opt_hhmm(b.end).unwrap_or_else(|| "open".into())))
+            .map(|b| {
+                format!(
+                    "{}-{}",
+                    fmt_hhmm(b.start),
+                    opt_hhmm(b.end).unwrap_or_else(|| "open".into())
+                )
+            })
             .collect();
         format!("break {}", list.join(", "))
     };
-    let duration = s.minutes().map(fmt_duration).unwrap_or_else(|| "open".into());
+    let duration = s
+        .minutes()
+        .map(fmt_duration)
+        .unwrap_or_else(|| "open".into());
     let loc = location(s, cats).unwrap_or("");
-    format!("{weekday} {day}  {span:<11}  {breaks:<17}  {duration:>4}  {loc}").trim_end().to_string()
+    format!("{weekday} {day}  {span:<11}  {breaks:<17}  {duration:>4}  {loc}")
+        .trim_end()
+        .to_string()
 }
 
 pub fn to_json(shifts: &[Shift], cats: &[Category]) -> Value {
@@ -128,7 +144,14 @@ pub mod tests {
     }
 
     /// A shift as the API returns it; `end` None = open shift.
-    pub fn shift(id: &str, day: &str, start: u16, end: Option<u16>, breaks: &[(u16, u16)], cat: Option<&str>) -> Shift {
+    pub fn shift(
+        id: &str,
+        day: &str,
+        start: u16,
+        end: Option<u16>,
+        breaks: &[(u16, u16)],
+        cat: Option<&str>,
+    ) -> Shift {
         let mut v = json!({
             "_id": id,
             "date": format!("{day}T00:00:00.000Z"),
@@ -151,18 +174,31 @@ pub mod tests {
     }
 
     fn dec2() -> Shift {
-        shift("S2", "2026-12-02", 485, Some(1010), &[(720, 765)], Some("C_HOME"))
+        shift(
+            "S2",
+            "2026-12-02",
+            485,
+            Some(1010),
+            &[(720, 765)],
+            Some("C_HOME"),
+        )
     }
 
     #[test]
     fn table_row() {
         let out = format_table(&[dec2()], &cats());
-        assert!(out.contains("Wed 2026-12-02  08:05-16:50  break 12:00-12:45  8h00  Home-Office"), "{out}");
+        assert!(
+            out.contains("Wed 2026-12-02  08:05-16:50  break 12:00-12:45  8h00  Home-Office"),
+            "{out}"
+        );
     }
 
     #[test]
     fn table_no_break() {
-        let out = format_table(&[shift("S", "2026-12-02", 485, Some(800), &[], None)], &cats());
+        let out = format_table(
+            &[shift("S", "2026-12-02", 485, Some(800), &[], None)],
+            &cats(),
+        );
         assert!(out.contains("no break"), "{out}");
     }
 
@@ -178,9 +214,19 @@ pub mod tests {
 
     #[test]
     fn table_total() {
-        let dec3 = shift("S3", "2026-12-03", 450, Some(970), &[(720, 750)], Some("C_OFFICE"));
+        let dec3 = shift(
+            "S3",
+            "2026-12-03",
+            450,
+            Some(970),
+            &[(720, 750)],
+            Some("C_OFFICE"),
+        );
         let out = format_table(&[dec2(), dec3], &cats());
-        assert!(out.lines().last().unwrap().ends_with("total 16h10"), "{out}");
+        assert!(
+            out.lines().last().unwrap().ends_with("total 16h10"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -216,6 +262,9 @@ pub mod tests {
             shift("early", "2026-11-19", 510, Some(1020), &[], None),
         ];
         sort_shifts(&mut v);
-        assert_eq!(v.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["early", "late", "next"]);
+        assert_eq!(
+            v.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["early", "late", "next"]
+        );
     }
 }

@@ -22,7 +22,11 @@ fn digits(s: &str, sep: char, widths: &[usize]) -> Option<Vec<u32>> {
     parts
         .iter()
         .zip(widths)
-        .map(|(p, &w)| (p.len() == w && p.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse().ok()).flatten())
+        .map(|(p, &w)| {
+            (p.len() == w && p.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| p.parse().ok())
+                .flatten()
+        })
         .collect()
 }
 
@@ -56,16 +60,26 @@ pub fn weekday_short(d: Date) -> &'static str {
 pub fn parse_range(args: &[String]) -> Result<(Date, Date), String> {
     let (from, to) = match args {
         [one] if one.len() == 4 => {
-            let y = digits(one, '-', &[4]).ok_or_else(|| format!("invalid year {one:?}, expected YYYY"))?[0] as i32;
+            let y = digits(one, '-', &[4])
+                .ok_or_else(|| format!("invalid year {one:?}, expected YYYY"))?[0]
+                as i32;
             (Date { y, m: 1, d: 1 }, Date { y, m: 12, d: 31 })
         }
         [one] if one.len() == 7 => {
-            let p = digits(one, '-', &[4, 2]).ok_or_else(|| format!("invalid month {one:?}, expected YYYY-MM"))?;
+            let p = digits(one, '-', &[4, 2])
+                .ok_or_else(|| format!("invalid month {one:?}, expected YYYY-MM"))?;
             let (y, m) = (p[0] as i32, p[1]);
             if !(1..=12).contains(&m) {
                 return Err(format!("invalid month {one:?}, expected YYYY-MM"));
             }
-            (Date { y, m, d: 1 }, Date { y, m, d: days_in_month(y, m) })
+            (
+                Date { y, m, d: 1 },
+                Date {
+                    y,
+                    m,
+                    d: days_in_month(y, m),
+                },
+            )
         }
         [one] => {
             let d = parse_date(one)?;
@@ -83,7 +97,9 @@ pub fn parse_range(args: &[String]) -> Result<(Date, Date), String> {
 pub fn parse_hhmm(s: &str) -> Result<u16, String> {
     match digits(s, ':', &[2, 2]) {
         Some(p) if p[0] < 24 && p[1] < 60 => Ok((p[0] * 60 + p[1]) as u16),
-        _ => Err(format!("invalid time {s:?}, expected HH:MM between 00:00 and 23:59")),
+        _ => Err(format!(
+            "invalid time {s:?}, expected HH:MM between 00:00 and 23:59"
+        )),
     }
 }
 
@@ -96,7 +112,9 @@ pub fn fmt_duration(min: i64) -> String {
 }
 
 pub fn parse_span(s: &str) -> Result<(u16, u16), String> {
-    let (a, b) = s.split_once('-').ok_or_else(|| format!("invalid span {s:?}, expected HH:MM-HH:MM"))?;
+    let (a, b) = s
+        .split_once('-')
+        .ok_or_else(|| format!("invalid span {s:?}, expected HH:MM-HH:MM"))?;
     let (start, end) = (parse_hhmm(a)?, parse_hhmm(b)?);
     if end <= start {
         return Err(format!("invalid span {s:?}: end must be after start"));
@@ -146,8 +164,14 @@ mod tests {
 
     #[test]
     fn range_from_month_day_or_pair() {
-        assert_eq!(parse_range(&s(&["2026-11"])).unwrap(), (d("2026-11-01"), d("2026-11-30")));
-        assert_eq!(parse_range(&s(&["2026-12-02"])).unwrap(), (d("2026-12-02"), d("2026-12-02")));
+        assert_eq!(
+            parse_range(&s(&["2026-11"])).unwrap(),
+            (d("2026-11-01"), d("2026-11-30"))
+        );
+        assert_eq!(
+            parse_range(&s(&["2026-12-02"])).unwrap(),
+            (d("2026-12-02"), d("2026-12-02"))
+        );
         assert_eq!(
             parse_range(&s(&["2026-11-01", "2026-11-15"])).unwrap(),
             (d("2026-11-01"), d("2026-11-15"))
@@ -156,7 +180,10 @@ mod tests {
 
     #[test]
     fn range_from_a_year() {
-        assert_eq!(parse_range(&s(&["2026"])).unwrap(), (d("2026-01-01"), d("2026-12-31")));
+        assert_eq!(
+            parse_range(&s(&["2026"])).unwrap(),
+            (d("2026-01-01"), d("2026-12-31"))
+        );
         assert!(parse_range(&s(&["20x6"])).is_err());
     }
 
@@ -188,7 +215,11 @@ mod tests {
     #[test]
     fn span_needs_end_after_start() {
         assert_eq!(parse_span("07:30-16:10").unwrap(), (450, 970));
-        assert!(parse_span("16:10-07:30").unwrap_err().contains("16:10-07:30"));
+        assert!(
+            parse_span("16:10-07:30")
+                .unwrap_err()
+                .contains("16:10-07:30")
+        );
         assert!(parse_span("08:00").is_err());
     }
 }

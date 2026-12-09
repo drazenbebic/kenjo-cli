@@ -16,7 +16,11 @@ use shift::{format_row, format_table, sort_shifts, to_json};
 use time::{parse_date, parse_range, parse_span};
 
 #[derive(Parser)]
-#[command(name = "kenjo", version, about = "Read and set your Kenjo attendance shifts and time off")]
+#[command(
+    name = "kenjo",
+    version,
+    about = "Read and set your Kenjo attendance shifts and time off"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -105,13 +109,32 @@ fn run(cli: Cli) -> Result<(), String> {
     match cli.cmd {
         Cmd::Login => login(),
         Cmd::Shifts { range, json } => shifts(&range, json),
-        Cmd::Set { date, span, breaks, no_break, location, dry_run } => {
-            set(&date, &span, &breaks, no_break, location, dry_run)
-        }
+        Cmd::Set {
+            date,
+            span,
+            breaks,
+            no_break,
+            location,
+            dry_run,
+        } => set(&date, &span, &breaks, no_break, location, dry_run),
         Cmd::Requests { range } => requests(&range),
-        Cmd::Request { from, to, kind, half, note, dry_run, yes } => {
-            request(&from, to.as_deref(), &kind, half, note.as_deref(), dry_run, yes)
-        }
+        Cmd::Request {
+            from,
+            to,
+            kind,
+            half,
+            note,
+            dry_run,
+            yes,
+        } => request(
+            &from,
+            to.as_deref(),
+            &kind,
+            half,
+            note.as_deref(),
+            dry_run,
+            yes,
+        ),
         Cmd::Cancel { date, note, yes } => cancel(&date, note.as_deref(), yes),
     }
 }
@@ -121,7 +144,9 @@ fn login() -> Result<(), String> {
         eprintln!("Paste the token, then press Ctrl-D:");
     }
     let mut input = String::new();
-    std::io::stdin().read_to_string(&mut input).map_err(|e| format!("could not read stdin: {e}"))?;
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|e| format!("could not read stdin: {e}"))?;
     let token = kenjo::clean_token(&input)?;
     let (user_id, email) = Client::new(&token).me()?;
     let valid = kenjo::token_expiry(&token).map(|exp| kenjo::fmt_remaining(exp - now()));
@@ -134,7 +159,9 @@ fn login() -> Result<(), String> {
 }
 
 fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// Loads the saved login; fails if the token has expired, warns if it expires soon.
@@ -163,7 +190,14 @@ fn shifts(range: &[String], json: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn set(date: &str, span: &str, breaks: &[String], no_break: bool, location: Option<String>, dry_run: bool) -> Result<(), String> {
+fn set(
+    date: &str,
+    span: &str,
+    breaks: &[String],
+    no_break: bool,
+    location: Option<String>,
+    dry_run: bool,
+) -> Result<(), String> {
     let date = parse_date(date)?;
     let (start, end) = parse_span(span)?;
     let breaks = if no_break {
@@ -171,9 +205,20 @@ fn set(date: &str, span: &str, breaks: &[String], no_break: bool, location: Opti
     } else if breaks.is_empty() {
         None
     } else {
-        Some(breaks.iter().map(|b| parse_span(b)).collect::<Result<Vec<_>, _>>()?)
+        Some(
+            breaks
+                .iter()
+                .map(|b| parse_span(b))
+                .collect::<Result<Vec<_>, _>>()?,
+        )
     };
-    let want = Want { date, start, end, breaks, location };
+    let want = Want {
+        date,
+        start,
+        end,
+        breaks,
+        location,
+    };
 
     let cfg = load_config()?;
     let client = Client::new(&cfg.token);
@@ -182,18 +227,33 @@ fn set(date: &str, span: &str, breaks: &[String], no_break: bool, location: Opti
 
     match plan_set(&existing, &want, &cats, &cfg.user_id)? {
         SetAction::Nothing { id } => {
-            let s = existing.iter().find(|s| s.id == id).expect("plan_set returns an existing id");
+            let s = existing
+                .iter()
+                .find(|s| s.id == id)
+                .expect("plan_set returns an existing id");
             println!("unchanged: {}", format_row(s, &cats));
         }
         SetAction::Ambiguous(list) => {
-            let rows: Vec<String> = list.iter().map(|s| format!("  {}", format_row(s, &cats))).collect();
-            return Err(format!("{date} has {} shifts; set only edits days with one:\n{}", list.len(), rows.join("\n")));
+            let rows: Vec<String> = list
+                .iter()
+                .map(|s| format!("  {}", format_row(s, &cats)))
+                .collect();
+            return Err(format!(
+                "{date} has {} shifts; set only edits days with one:\n{}",
+                list.len(),
+                rows.join("\n")
+            ));
         }
         SetAction::Create(body) if dry_run => println!("POST /user-attendance-db\n{body:#}"),
-        SetAction::Update { id, body } if dry_run => println!("PUT /user-attendance-db/{id}\n{body:#}"),
+        SetAction::Update { id, body } if dry_run => {
+            println!("PUT /user-attendance-db/{id}\n{body:#}")
+        }
         SetAction::Create(body) => {
             let created = client.create(&body)?;
-            println!("created: {}", format_row(&client.shift(&created.id)?, &cats));
+            println!(
+                "created: {}",
+                format_row(&client.shift(&created.id)?, &cats)
+            );
         }
         SetAction::Update { id, body } => {
             client.update(&id, &body)?;
@@ -204,7 +264,12 @@ fn set(date: &str, span: &str, breaks: &[String], no_break: bool, location: Opti
 }
 
 /// Asks `question` on a terminal; `--yes` skips it, and without a terminal `--yes` is required.
-fn confirm(question: &str, yes: bool, interactive: bool, answer: impl FnOnce() -> String) -> Result<bool, String> {
+fn confirm(
+    question: &str,
+    yes: bool,
+    interactive: bool,
+    answer: impl FnOnce() -> String,
+) -> Result<bool, String> {
     if yes {
         return Ok(true);
     }
@@ -229,7 +294,10 @@ fn ask(question: &str, yes: bool) -> Result<bool, String> {
 fn requests(range: &[String]) -> Result<(), String> {
     let (from, to) = parse_range(range)?;
     let cfg = load_config()?;
-    let mine = timeoff::own(Client::new(&cfg.token).requests(&cfg.user_id)?, &cfg.user_id);
+    let mine = timeoff::own(
+        Client::new(&cfg.token).requests(&cfg.user_id)?,
+        &cfg.user_id,
+    );
     let list = timeoff::overlapping(&mine, from, to);
     if list.is_empty() {
         println!("no time-off requests from {from} to {to}");
@@ -239,7 +307,15 @@ fn requests(range: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn request(from: &str, to: Option<&str>, kind: &str, half: Option<timeoff::Half>, note: Option<&str>, dry_run: bool, yes: bool) -> Result<(), String> {
+fn request(
+    from: &str,
+    to: Option<&str>,
+    kind: &str,
+    half: Option<timeoff::Half>,
+    note: Option<&str>,
+    dry_run: bool,
+    yes: bool,
+) -> Result<(), String> {
     let from = parse_date(from)?;
     let to = to.map(parse_date).transpose()?.unwrap_or(from);
     let cfg = load_config()?;
@@ -248,7 +324,10 @@ fn request(from: &str, to: Option<&str>, kind: &str, half: Option<timeoff::Half>
     let policy = timeoff::resolve_policy(&policies, kind)?;
     let body = timeoff::request_body(&cfg.user_id, policy, from, to, half, note)?;
     let preview = client.preview_request(&body)?;
-    println!("{}", timeoff::preview_line(policy, from, to, half, &preview)?);
+    println!(
+        "{}",
+        timeoff::preview_line(policy, from, to, half, &preview)?
+    );
     if dry_run {
         println!("POST /time-off-request-db\n{body:#}\nnothing sent (--dry-run)");
         return Ok(());
@@ -258,9 +337,15 @@ fn request(from: &str, to: Option<&str>, kind: &str, half: Option<timeoff::Half>
         return Ok(());
     }
     let check = format!("check with kenjo requests {from} {to} before trying again");
-    match client.create_request(&body).map_err(|e| format!("{e}\nThe request may have been sent anyway: {check}"))? {
+    match client
+        .create_request(&body)
+        .map_err(|e| format!("{e}\nThe request may have been sent anyway: {check}"))?
+    {
         Some(created) => print!("requested: {}", timeoff::format_requests(&[created])),
-        None => println!("requested {from} to {to} ({}), but Kenjo's answer was unexpected: {check}", policy.name),
+        None => println!(
+            "requested {from} to {to} ({}), but Kenjo's answer was unexpected: {check}",
+            policy.name
+        ),
     }
     Ok(())
 }
@@ -288,7 +373,10 @@ mod tests {
 
     #[test]
     fn yes_flag_skips_the_question() {
-        assert_eq!(confirm("Submit?", true, false, || panic!("must not ask")), Ok(true));
+        assert_eq!(
+            confirm("Submit?", true, false, || panic!("must not ask")),
+            Ok(true)
+        );
     }
 
     #[test]
