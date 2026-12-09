@@ -275,22 +275,80 @@ fn api_call(
 }
 
 fn login() -> Result<(), String> {
-    if std::io::stdin().is_terminal() {
-        eprintln!("Paste the token, then press Ctrl-D:");
+    if !std::io::stdin().is_terminal() {
+        let mut input = String::new();
+        std::io::stdin()
+            .read_to_string(&mut input)
+            .map_err(|e| format!("could not read stdin: {e}"))?;
+        let token = kenjo::clean_token(&input)?;
+        let (user_id, email) = Client::new(&token).me()?;
+        println!("Signed in as {email}{}", validity(&token));
+        return config::save_to(&config::path()?, &Config { token, user_id });
     }
-    let mut input = String::new();
-    std::io::stdin()
-        .read_to_string(&mut input)
-        .map_err(|e| format!("could not read stdin: {e}"))?;
-    let token = kenjo::clean_token(&input)?;
-    let (user_id, email) = Client::new(&token).me()?;
-    let valid = kenjo::token_expiry(&token).map(|exp| kenjo::fmt_remaining(exp - now()));
-    config::save_to(&config::path()?, &Config { token, user_id })?;
-    match valid {
-        Some(v) => println!("Signed in as {email}; token valid for {v}"),
-        None => println!("Signed in as {email}"),
+
+    if kenjo::token_from_clipboard(&clipboard()?, now()).is_none() {
+        println!("Opening {} in your browser.", kenjo::APP_URL);
+        let opened = std::process::Command::new("open")
+            .arg(kenjo::APP_URL)
+            .status();
+        if !opened.is_ok_and(|s| s.success()) {
+            println!("(Couldn't open it: go to {} yourself.)", kenjo::APP_URL);
+        }
+        println!(
+            "In its developer console (Cmd+Option+I, Console tab) run these two lines, one at a time\n\
+             (if the browser warns about pasting, type `allow pasting` first):\n{}\n",
+            kenjo::CONSOLE_LINES
+        );
+        println!("Waiting for the token on your clipboard (Ctrl-C to stop)...");
     }
-    Ok(())
+
+    let deadline = now() + 600;
+    let mut rejected = String::new();
+    loop {
+        if let Some(token) = kenjo::token_from_clipboard(&clipboard()?, now())
+            && token != rejected
+        {
+            match Client::new(&token).me() {
+                Ok((user_id, email)) => {
+                    print!(
+                        "Signed in as {email}{}. Press ENTER to continue",
+                        validity(&token)
+                    );
+                    std::io::Write::flush(&mut std::io::stdout()).map_err(|e| e.to_string())?;
+                    let mut enter = String::new();
+                    std::io::stdin()
+                        .read_line(&mut enter)
+                        .map_err(|e| format!("could not read stdin: {e}"))?;
+                    return config::save_to(&config::path()?, &Config { token, user_id });
+                }
+                Err(e) => {
+                    let reason = e.lines().next().unwrap_or("");
+                    println!("That token didn't work ({reason}); still waiting for another one...");
+                    rejected = token;
+                }
+            }
+        }
+        if now() > deadline {
+            return Err(
+                "no token showed up on the clipboard within 10 minutes; run kenjo login again"
+                    .into(),
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+fn validity(token: &str) -> String {
+    kenjo::token_expiry(token)
+        .map(|exp| format!("; token valid for {}", kenjo::fmt_remaining(exp - now())))
+        .unwrap_or_default()
+}
+
+fn clipboard() -> Result<String, String> {
+    let out = std::process::Command::new("pbpaste").output().map_err(|e| {
+        format!("could not read the clipboard with pbpaste ({e}); pass the token on stdin instead: <token> | kenjo login")
+    })?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn now() -> i64 {

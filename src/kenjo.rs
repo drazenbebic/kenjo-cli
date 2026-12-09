@@ -24,6 +24,15 @@ pub fn api_error(status: u16, body: &str) -> String {
     format!("Kenjo error {status}: {msg}")
 }
 
+/// A usable token on the clipboard: well-formed and not expired (tokens without `exp` are left to Kenjo).
+pub fn token_from_clipboard(text: &str, now: i64) -> Option<String> {
+    let token = clean_token(text).ok()?;
+    match token_expiry(&token) {
+        Some(exp) if exp <= now => None,
+        _ => Some(token),
+    }
+}
+
 /// Accepts a pasted token (optionally prefixed with "Bearer ") and checks it looks like a JWT.
 pub fn clean_token(input: &str) -> Result<String, String> {
     let t = input.trim();
@@ -43,14 +52,28 @@ pub fn clean_token(input: &str) -> Result<String, String> {
     }
 }
 
-pub const LOGIN_STEPS: &str = "\
-To log in (a token lasts 48 h from your last Kenjo sign-in; sign out and back in first to get all 48 h):
-  1. Open https://app.kenjo.io in your browser, signed in.
-  2. Open the developer console (Cmd+Option+I, Console tab) and run these two lines, one at a time:
-       r = await (await fetch('https://api.kenjo.io/auth/cookie',{credentials:'include'})).json(); r.access_token ? 'token ready' : r
-       copy(r.access_token)
-  3. In the terminal, before copying or screenshotting anything else:
-       pbpaste | kenjo login";
+pub const APP_URL: &str = "https://app.kenjo.io";
+
+macro_rules! console_lines {
+    () => {
+        "    r = await (await fetch('https://api.kenjo.io/auth/cookie',{credentials:'include'})).json(); r.access_token ? 'token ready' : r
+    copy(r.access_token)"
+    };
+}
+
+/// The two lines to run in the browser console on app.kenjo.io; `copy()` must be its own line.
+pub const CONSOLE_LINES: &str = console_lines!();
+
+pub const LOGIN_STEPS: &str = concat!(
+    "To log in, run `kenjo login`: it opens Kenjo in your browser and waits for the token you copy there.
+In the browser's developer console (Cmd+Option+I, Console tab) run these two lines, one at a time
+(if the browser warns about pasting, type `allow pasting` first):
+",
+    console_lines!(),
+    "
+A token lasts 48 h from your last Kenjo sign-in; sign out and back in first to get all 48 h.
+Scripts can pass the token on stdin instead: pbpaste | kenjo login"
+);
 
 const WARN_BELOW_SECS: i64 = 4 * 3600;
 
@@ -102,7 +125,7 @@ pub fn check_expiry(token: &str, now: i64) -> Result<Option<String>, String> {
     }
     if left < WARN_BELOW_SECS {
         return Ok(Some(format!(
-            "your Kenjo token expires in {}; log in again soon with pbpaste | kenjo login (steps: kenjo login --help)",
+            "your Kenjo token expires in {}; log in again soon with kenjo login",
             fmt_remaining(left)
         )));
     }
@@ -333,10 +356,7 @@ mod tests {
     #[test]
     fn token_close_to_expiry_warns() {
         let w = check_expiry(JWT, EXP - 45 * 60).unwrap().unwrap();
-        assert!(
-            w.contains("45 min") && w.contains("pbpaste | kenjo login"),
-            "{w}"
-        );
+        assert!(w.contains("45 min") && w.contains("kenjo login"), "{w}");
     }
 
     #[test]
@@ -369,5 +389,16 @@ mod tests {
             api_error(500, "{\"oops\":1}"),
             "Kenjo error 500: {\"oops\":1}"
         );
+    }
+
+    #[test]
+    fn clipboard_token_is_taken_only_while_valid() {
+        assert_eq!(
+            token_from_clipboard(&format!("{JWT}\n"), EXP - 60),
+            Some(JWT.to_string())
+        );
+        assert_eq!(token_from_clipboard(JWT, EXP + 1), None);
+        assert_eq!(token_from_clipboard("pbpaste | kenjo login", 0), None);
+        assert_eq!(token_from_clipboard("", 0), None);
     }
 }
